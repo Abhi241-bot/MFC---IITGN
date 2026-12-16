@@ -1,0 +1,54 @@
+# Default configuration for MFC-PINN & Literature Extraction Pipeline
+project:
+  name: mfc-pinn
+  seed: 42
+
+paths:
+  data_raw: data/raw
+  data_search: data/raw/search
+  data_interim: data/interim
+  data_processed: data/processed
+  vocab_dir: data/vocab
+  prisma_log: docs/prisma_log.csv
+  # PDFs must remain outside Git (copyright and repository size)
+  pdf_dir: ../mfc-pdfs
+  sqlite_db: data/interim/mfc_literature.sqlite
+  results_dir: results
+
+discovery:
+  apis:
+    - openalex
+    - crossref
+    - semantic_scholar
+  queries:
+    - "microbial fuel cell power density"
+    - "microbial fuel cell coulombic efficiency"
+    - "microbial fuel cell wastewater treatment"
+    - "microbial fuel cell electrode materials"
+    - "microbial fuel cell substrate performance"
+    - "microbial fuel cell polarization curves"
+  pilot_limit: 5
+  request_timeout_s: 30
+  max_retries: 3
+  rate_limit_rps: 2.0
+
+extraction:
+  llm_provider: configurable
+  llm_model: null
+  temperature: 0.0
+  require_human_approval: true
+
+validation:
+  coulombic_efficiency_bounds: [0.0, 100.0]
+  ocv_plausible_bounds_v: [0.1, 1.5]
+  ph_bounds: [0.0, 14.0]
+  temperature_c_bounds: [0.0, 100.0]
+
+modeling:
+  target_column: log10_pmax_mw_m2_anode
+  n_splits: 5
+  n_ensemble_seeds: 5
+  ocv_range_v: [0.3, 1.2]
+  loss_weights:
+    ocv: 0.3
+    r_area: 0.3

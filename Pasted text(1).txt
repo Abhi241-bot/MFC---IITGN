@@ -1,0 +1,434 @@
+# Implementing the MFC Physics-Informed Project in Google Antigravity
+
+Guide for building "Cross-Study Generalizable Physics-Informed Neural Networks for Microbial Fuel Cell Performance Prediction" with Antigravity's agents.
+
+> **Verify before relying on this.** Antigravity changes quickly. The rule and skill locations below match what I found in recent guides, but check them in the app (Customizations panel) before you build on them. In particular, older "workflows" in `.agents/workflows/` were reported to stop working on **19 October 2026**, so this guide uses **skills** instead.
+
+---
+
+## 0. The one rule that matters most
+
+**The agent may write code, tables and drafts. It may never invent data.**
+Every number in the dataset must trace to a paper (DOI plus table, figure or page). Literature extraction is the part most likely to go wrong silently, so it stays human-verified. Put this rule in `AGENTS.md` (section 2) so the agent re-reads it on every turn.
+
+---
+
+## 1. Prerequisites
+
+- Antigravity installed and signed in.
+- Python 3.11 or newer, plus `uv` or `conda`. No GPU is needed; the dataset is tabular and small.
+- Git installed. Create a repository for the project.
+- Access to Scopus and/or Web of Science through your university, and a reference manager (Zotero is fine) for PDFs.
+- A folder for PDFs that stays **outside Git** (copyright and size).
+
+Python packages (put in `pyproject.toml` or `requirements.txt`):
+
+```
+numpy pandas scikit-learn xgboost torch shap
+pandera pydantic pyyaml
+matplotlib seaborn
+pytest ruff
+openpyxl pyarrow
+```
+
+---
+
+## 2. Project setup in Antigravity
+
+### 2.1 Open the right folder
+
+Create the folder, `git init`, then use **File → Open Folder** and open the project root (not a parent folder). Antigravity reads project rules when the folder opens.
+
+### 2.2 Folder structure
+
+```
+mfc-pinn/
+├── AGENTS.md                      # always-on project rules (section 2.3)
+├── .agents/
+│   ├── rules/
+│   │   ├── data-integrity.md      # always_on
+│   │   ├── ml-validation.md       # always_on
+│   │   └── code-style.md          # glob: **/*.py
+│   └── skills/
+│       ├── screen-papers/SKILL.md
+│       ├── extract-paper/SKILL.md
+│       ├── harmonize-data/SKILL.md
+│       ├── grouped-validation/SKILL.md
+│       └── train-physics-model/SKILL.md
+├── data/
+│   ├── raw/            # extraction sheets exactly as entered (never edited by code)
+│   ├── interim/        # harmonized outputs
+│   ├── processed/      # model-ready tables
+│   └── vocab/          # controlled vocabularies (materials, substrates, configs)
+├── docs/
+│   ├── protocol.md     # your MFC extraction protocol
+│   ├── prisma_log.csv  # screening log
+│   └── decisions.md    # every design decision and why
+├── src/mfc/
+│   ├── schema.py
+│   ├── harmonize.py
+│   ├── splits.py
+│   ├── baselines.py
+│   ├── physics_model.py
+│   ├── train.py
+│   ├── explain.py
+│   └── metrics.py
+├── tests/
+├── notebooks/
+├── results/
+└── pyproject.toml
+```
+
+### 2.3 `AGENTS.md` (keep it short)
+
+`AGENTS.md` (or `GEMINI.md`) in the project root is loaded as an always-on rule. Keep it under about 1,500 tokens so you don't waste context.
+
+```markdown
+# MFC-PINN project
+
+Goal: predict microbial fuel cell maximum power density from design and operating
+conditions, and measure how well models generalize to papers and labs not seen in training.
+
+## Non-negotiable rules
+1. Never invent, estimate or "fill in" literature values. Missing = blank + `reported=False`.
+2. Every data row needs: paper_id, DOI, source_location (table/figure/text), extractor.
+3. Raw columns are never overwritten. Harmonized values go in separate columns.
+4. All validation splits are grouped by paper_id (and lab_group where stated). Random
+   splits are used only to measure the generalization gap, and must be labelled as such.
+5. Hyperparameters are tuned with grouped inner CV only. The test fold is never used for tuning.
+6. Set seeds. Save configs, metrics and split assignments with every result.
+7. Log design decisions in docs/decisions.md.
+
+## Stack
+Python 3.11, pandas, scikit-learn, xgboost, PyTorch, shap, pandera, pytest.
+
+## Commands
+- Tests: `pytest -q`
+- Lint: `ruff check .`
+- Validate data: `python -m mfc.schema data/interim/dataset_v1.parquet`
+```
+
+### 2.4 Rule files with activation triggers
+
+Rules in `.agents/rules/*.md` use frontmatter to control when they apply. Recognized trigger values in the guides I found: `always_on`, `model_decision`, `glob`, `manual`.
+
+`.agents/rules/data-integrity.md`
+
+```markdown
+---
+trigger: always_on
+---
+- When asked to extract data from a paper, quote the exact source sentence or table
+  cell, and record where it came from. If the value is not in the paper, leave it blank.
+- Flag any unit ambiguity (power density per anode area, cathode area or volume).
+- Never merge rows from different papers unless they are verified duplicates of one experiment.
+```
+
+`.agents/rules/ml-validation.md`
+
+```markdown
+---
+trigger: always_on
+---
+- No train/test split may share a paper_id. Add an assertion for this in every
+  split function and a pytest that fails if it is violated.
+- Report mean and spread across folds, and bootstrap confidence intervals over papers.
+- Always include these baselines: global median, per-substrate median, ridge, and the
+  physics-only baseline (section 7).
+```
+
+`.agents/rules/code-style.md`
+
+```markdown
+---
+trigger: glob
+globs: "**/*.py"
+---
+- Type hints, docstrings on public functions, small pure functions.
+- Config in YAML, no magic numbers in code.
+```
+
+### 2.5 Skills (repeatable procedures)
+
+A skill is a folder with a `SKILL.md` file. The `description` in the frontmatter is required and tells the agent when to use it.
+
+`.agents/skills/extract-paper/SKILL.md`
+
+```markdown
+---
+name: extract-paper
+description: Extract MFC experiment rows from one paper into the project schema, with provenance. Use when given a PDF or DOI to extract.
+---
+1. Read docs/protocol.md section 5 (schema) and data/vocab/*.csv.
+2. For each reactor/condition in the paper, create one row.
+3. For every field, record the raw value and unit exactly as printed, plus source_location.
+4. Leave fields blank if not reported. Never estimate.
+5. Mark digitized figure values with figure_digitized_flag=True.
+6. Output a CSV in data/raw/ named <paper_id>.csv and a short list of ambiguities
+   for human review. Do NOT write to data/interim.
+```
+
+Create the other four skills the same way (`screen-papers`, `harmonize-data`, `grouped-validation`, `train-physics-model`), each with numbered steps, inputs, outputs and a "done when" line.
+
+### 2.6 Working with Agent Manager
+
+- Antigravity has an **editor** and an **Agent Manager**. In the codelab I found, `Ctrl+E` (Windows/Linux) or `Cmd+E` (Mac) toggles between them.
+- Use Agent Manager for multi-step tasks (scaffolding, building the pipeline) and the editor for review and small edits.
+- Review the agent's plan and artifacts before approving big actions.
+- If you run two agents at once, give each its **own Git worktree**. Agents sharing one folder can overwrite each other.
+- Use the most conservative terminal and permission settings that still let you work. Confirm installs and any command that deletes files.
+- Choose models for the task. A strong reasoning model for the physics-model design and validation code; a faster one for boilerplate.
+
+---
+
+## 3. Phase plan (12 weeks) with agent prompts
+
+Paste the prompt into Agent Manager. Each phase ends with a **Done when** check you perform yourself.
+
+### Phase 0: Scaffold (Week 1)
+
+> Create the repository structure in AGENTS.md section 2.2, a `pyproject.toml` with the dependencies listed, an empty `src/mfc` package with module stubs, a `tests/` folder, and a README. Do not write any modelling code yet. Show me the plan first.
+
+**Done when:** `pytest -q` runs (even with zero tests) and `ruff check .` passes.
+
+### Phase 1: Search and screen (Weeks 1–2)
+
+Humans run the Scopus/WoS searches and export RIS/CSV. The agent helps organize.
+
+> Read `docs/protocol.md`. I will place Scopus and WoS exports in `data/raw/search/`. Write a script that merges them, deduplicates by DOI then normalized title, and writes `docs/prisma_log.csv` with columns: record_id, doi, title, year, source, status (identified/duplicate/screened/excluded/included), exclusion_reason. Use the exclusion vocabulary from the protocol. Do not decide inclusion; only deduplicate and format.
+
+**Done when:** the PRISMA counts reconcile (identified − duplicates = screened). You (and a second screener for a 10–20% subset) fill in inclusion decisions manually; compute Cohen's kappa.
+
+### Phase 2: Schema and pilot extraction (Weeks 3–4)
+
+> Implement `src/mfc/schema.py` using pandera for the schema in `docs/protocol.md` section 5, with range checks (CE 0–100%, positive areas and volumes, plausible Pmax ranges as warnings not errors). Add controlled-vocabulary checks reading `data/vocab/`. Write tests with three synthetic rows.
+
+Then pilot on about 20 papers using the `extract-paper` skill:
+
+> Use the extract-paper skill on `<pdf path>`. Show the extracted rows and every ambiguity.
+
+**Done when:** you have personally verified every pilot row against the paper and a second person double-extracted at least 5 papers. Record per-field agreement. Fix schema ambiguities. **Feasibility checkpoint:** compute coverage, i.e. what fraction of rows report OCV and internal resistance (or the polarization data to get them). This decides how many rows can feed the physics terms (section 7).
+
+### Phase 3: Full extraction and harmonization (Weeks 5–6)
+
+> Implement `src/mfc/harmonize.py`: convert power density to mW/m² anode area, mW/m² cathode area and W/m³ volume where geometry allows, otherwise leave blank. Convert substrate concentration to COD mg/L only where the conversion is defensible and flag it. Keep raw columns untouched. Write `data/interim/dataset_v1.parquet` and a data dictionary. Add tests for each conversion with hand-calculated examples.
+
+**Done when:** a data-quality report shows rows, papers, labs, per-field missingness, and rows per paper and per lab (to spot dominance).
+
+### Phase 4: Splits and baselines (Week 7)
+
+> Implement `src/mfc/splits.py` with: random KFold (for the gap analysis only), GroupKFold by paper_id, StratifiedGroupKFold, and GroupKFold by lab_group. Every function must assert that no group appears in both train and test. Then implement `baselines.py` for: global median, per-substrate median, ridge, random forest, XGBoost, SVR, and an MLP, all with the same preprocessing. Target is log10(Pmax mW/m² anode). Report RMSE, MAE and R² in log space and original space.
+
+**Done when:** the leakage test passes, and you can reproduce one fold by hand.
+
+### Phase 5: Physics-informed model (Weeks 8–9)
+
+See section 7 for the design. Prompt:
+
+> Implement `src/mfc/physics_model.py` with the gray-box model and the soft-constraint variant described in the design doc section 7. Add masks so constraint losses apply only to rows with the needed fields. Add pytest checks that the physics layer gives Pmax = OCV²/(4·R_int) for a known example and that masked rows contribute zero to constraint loss.
+
+**Done when:** the model trains on a toy dataset, constraint masks are verified by tests, and the physics-only baseline is computed.
+
+### Phase 6: Cross-study validation (Week 10)
+
+> Run all models under random, paper-grouped and lab-grouped splits with 5 repeated seeds. Save split assignments. Compute the generalization gap ΔE = E_grouped − E_random per model with bootstrap CIs resampled over papers. Produce a results table and plots.
+
+**Done when:** every number in the results folder can be regenerated from one command.
+
+### Phase 7: Explanation, uncertainty, ablations (Week 11)
+
+> Run SHAP for tree models and permutation importance for all models on held-out folds only. Check importance stability across folds. Add a deep ensemble or Gaussian process for prediction intervals and report coverage on held-out papers. Run ablations: no physics, soft constraints only, gray-box only, gray-box plus residual.
+
+### Phase 8: Report (Week 12)
+
+> Using `results/`, draft the Methods and Results sections as markdown with figures. Do not state any number that is not in a results file. List all limitations.
+
+---
+
+## 4. Define the prediction tasks clearly
+
+The proposal mixes two tasks, and which one you evaluate changes everything.
+
+| Task | Inputs | Why it matters |
+|---|---|---|
+| **A. Design-stage prediction** | Substrate, electrodes, configuration, areas, temperature, pH, resistance load. **No measured OCV or R_int.** | The useful, publishable task: predict performance before building |
+| **B. Diagnostic prediction** | Task A inputs plus measured OCV and/or R_int | Mostly a circuit calculation; useful only as a physics sanity check |
+
+Report Task A as the headline. Use Task B only to validate the physics layer.
+
+---
+
+## 5. Data details the agent must get right
+
+- Target: `log10(Pmax_mW_m2_anode)`. Keep other bases as separate columns.
+- Record the Pmax definition (peak of polarization curve vs fixed-load steady state) and measurement method, and test sensitivity to them.
+- `lab_group`: define from corresponding author plus institution. Write the rule in `docs/decisions.md`. Report the number of distinct labs; if there are too few, lab-grouped CV will be unstable.
+- Do not impute targets. For features, either use models that handle missing values or add missing-indicator columns.
+
+---
+
+## 6. Validation code skeleton (`splits.py`)
+
+```python
+import numpy as np
+from sklearn.model_selection import GroupKFold, StratifiedGroupKFold, KFold
+
+def assert_no_leak(train_idx, test_idx, groups):
+    overlap = set(groups[train_idx]) & set(groups[test_idx])
+    assert not overlap, f"Group leakage: {sorted(overlap)[:5]}"
+
+def grouped_splits(X, y, groups, n_splits=5, strata=None, seed=0):
+    if strata is not None:
+        cv = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
+        it = cv.split(X, strata, groups)
+    else:
+        # shuffle groups via permutation, then GroupKFold
+        cv = GroupKFold(n_splits=n_splits)
+        it = cv.split(X, y, groups)
+    for tr, te in it:
+        assert_no_leak(tr, te, groups)
+        yield tr, te
+
+def random_splits(X, n_splits=5, seed=0):
+    # ONLY for measuring the random-vs-grouped gap
+    return KFold(n_splits=n_splits, shuffle=True, random_state=seed).split(X)
+```
+
+---
+
+## 7. Physics-informed model design
+
+### 7.1 Honest framing
+
+- This is a **physics-informed tabular neural network**, not a PDE-solving PINN. Say so in the title, abstract and methods. A name like "physics-constrained neural network" avoids reviewer objections.
+- A soft loss with Ohm's law or P = VI on predicted maximum power is **nearly tautological**. At matched load with a linear polarization curve, Pmax = OCV² / (4·R_int). If a model is given OCV and R_int, the physics already determines Pmax. So the interesting design puts physics into the **architecture**, not just the loss.
+- Constraint coverage will be limited. Most papers don't report OCV and internal resistance together. Measure coverage in Phase 2. If it is low, the soft-loss variant is mostly a regularizer on a small subset.
+
+### 7.2 Models to compare
+
+1. **Physics-only baseline:** for rows with OCV and R_int, compute Pmax = OCV²/(4·R_int). Report its error to see how far physics alone gets you.
+2. **Plain MLP:** conditions → log Pmax.
+3. **Soft-constraint MLP:** MLP with extra heads for OCV and R_int and a masked consistency loss.
+4. **Gray-box (main model):** the network predicts latent physical quantities from conditions, and a fixed physics layer computes power from them.
+5. **Gray-box + residual:** adds a small learned correction (tested in ablation).
+
+### 7.3 Gray-box model sketch
+
+```python
+import torch, torch.nn as nn, torch.nn.functional as F
+
+class GrayBoxMFC(nn.Module):
+    """Network predicts OCV (V) and area-specific internal resistance (ohm*m2)
+    from conditions. Power density follows from the circuit relation
+        P_area = OCV^2 / (4 * R_area)   [W/m2], at matched load, linear polarization.
+    """
+    def __init__(self, d_in, hidden=64, ocv_range=(0.3, 1.2)):
+        super().__init__()
+        self.body = nn.Sequential(nn.Linear(d_in, hidden), nn.GELU(),
+                                  nn.Linear(hidden, hidden), nn.GELU())
+        self.ocv_head = nn.Linear(hidden, 1)
+        self.logR_head = nn.Linear(hidden, 1)
+        self.lo, self.hi = ocv_range
+
+    def forward(self, x):
+        h = self.body(x)
+        ocv = self.lo + (self.hi - self.lo) * torch.sigmoid(self.ocv_head(h))
+        logR = self.logR_head(h)                  # log of R_area
+        # log P = 2*log(OCV) - log(4) - log(R)
+        logP = 2 * torch.log(ocv) - torch.log(torch.tensor(4.0)) - logR
+        return logP.squeeze(-1), ocv.squeeze(-1), logR.squeeze(-1)
+
+def loss_fn(pred, batch, w_ocv=0.3, w_R=0.3):
+    logP, ocv, logR = pred
+    loss = F.mse_loss(logP, batch["logP"])                    # main target (always observed)
+    m = batch["ocv_mask"]                                     # only rows with reported OCV
+    if m.any():
+        loss = loss + w_ocv * F.mse_loss(ocv[m], batch["ocv"][m])
+    m = batch["R_mask"]                                       # only rows with reported R_int
+    if m.any():
+        loss = loss + w_R * F.mse_loss(logR[m], batch["logR"][m])
+    return loss
+```
+
+Notes for the agent:
+- Unit consistency is critical: convert power to W/m² and resistance to ohm·m² (internal resistance in ohm times anode area in m²) before training. Write unit tests.
+- Masks must be boolean tensors; missing values are never zero-filled into the loss.
+- The linear-polarization assumption is violated by many real MFCs (activation and concentration losses, power overshoot). Test whether a learned residual helps (ablation). Report it as a limitation.
+- Add `n_electrons`, Monod, Butler–Volmer or Fick terms **only** if enough rows carry the needed measurements. Otherwise leave them out, as the proposal says.
+
+### 7.4 Training protocol
+
+- Standardize features within each training fold only; fit encoders inside the fold.
+- Use early stopping on a grouped inner validation split.
+- Train a deep ensemble of 5 to 10 seeds for uncertainty.
+- Tune the loss weights on inner grouped CV, never on the test fold.
+
+---
+
+## 8. Metrics and reporting
+
+- Primary: RMSE and MAE of log10(Pmax) on held-out papers; R² as secondary.
+- Gap: ΔE = E_paper-grouped − E_random for every model, with bootstrap CIs over papers.
+- Physical consistency: fraction of predictions that violate simple bounds (negative power, OCV above plausible limits, implied R_int outside a plausible range), and whether the model's implied OCV and R_int match reported values where available.
+- Uncertainty: prediction-interval coverage on held-out papers.
+- Always show per-paper error distributions. Mean error can hide a few very bad papers.
+
+---
+
+## 9. Testing and reproducibility
+
+Required pytest tests:
+
+- No group overlap in any split.
+- Unit conversions against hand-calculated values.
+- Physics layer: OCV = 0.6 V, R_area = 1.0 ohm·m² gives 0.09 W/m².
+- Masks: rows with missing OCV do not change the OCV loss.
+- Determinism: same seed gives identical metrics.
+
+Reproducibility:
+
+- Save, for every run: config YAML, git commit hash, seed, split assignments, metrics JSON.
+- One command (`make all` or `python -m mfc.run_all`) regenerates every table and figure from `data/processed/`.
+- Version the dataset (`dataset_v1.parquet`, v2, …) with a changelog.
+
+---
+
+## 10. Working effectively with the agent
+
+- Give each phase one clear goal, a "done when", and the files it may touch.
+- Ask for a **plan first**, review it, then let it implement.
+- After each phase, have a second agent or a new session review the code for leakage and unit errors, since these are the likeliest silent bugs.
+- Keep `docs/decisions.md` current so context survives across sessions.
+- Never paste full PDFs into prompts repeatedly. Extract once, store in `data/raw/`, and refer to files.
+- If the agent produces a surprisingly good result (R² near 1), assume leakage until proven otherwise.
+
+---
+
+## 11. Risk checklist before you write the paper
+
+- [ ] Run the primary-literature novelty check (dataset papers and physics-informed MFC models) and cite what you find.
+- [ ] Verify every reference and every claim attributed to a review (open the full texts).
+- [ ] Number of papers, labs and rows reported honestly, with rows per paper and per lab.
+- [ ] Constraint coverage reported (what fraction of rows could use each physics term).
+- [ ] Physics-only and simple baselines included.
+- [ ] Results reported for random, paper-grouped and lab-grouped validation.
+- [ ] Limitations stated: publication bias toward high power, Pmax definition differences, small data.
+- [ ] Dataset and code released with a licence; third-party datasets used within their terms.
+
+---
+
+## 12. Timeline summary
+
+| Weeks | Phase | Deliverable |
+|---|---|---|
+| 1 | Scaffold, rules, skills | Repo, `AGENTS.md`, skills |
+| 1–2 | Search and screen | PRISMA log |
+| 3–4 | Schema, pilot extraction | Pilot dataset, coverage numbers |
+| 5–6 | Full extraction, harmonization | `dataset_v1.parquet`, data dictionary |
+| 7 | Splits, baselines | Baseline results |
+| 8–9 | Physics-informed model | Gray-box and soft-constraint models |
+| 10 | Cross-study validation | Random vs paper vs lab results |
+| 11 | XAI, uncertainty, ablations | Interpretation results |
+| 12 | Report | Manuscript draft |
+
+The 12 weeks assume that extraction goes smoothly. Reading and verifying a few hundred papers is the slowest step, so plan extra time or a second extractor.

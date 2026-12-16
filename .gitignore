@@ -1,0 +1,35 @@
+# Python & virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# Environment & secrets
+.env
+.env.*
+*.pem
+*.key
+
+# External PDFs & local caches/databases (must stay outside Git)
+data/pdfs/
+*.pdf
+*.sqlite
+*.sqlite3
+*.db
+.cache/
+
+# Notebooks & OS junk
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db
+
+# Large intermediate/raw binaries if placed locally
+*.parquet
+!docs/prisma_log.csv

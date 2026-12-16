@@ -713,3 +713,215 @@ def list_digitized_figures(
         item["digitized_points"] = json.loads(item.pop("digitized_points_json") or "[]")
         out.append(item)
     return out
+
+
+def save_extracted_experiments(
+    db_path: Path,
+    *,
+    paper_id: str,
+    doi: str | None,
+    experiments: Sequence[dict[str, Any]],
+    extractor: str,
+) -> dict[str, int]:
+    """Persist extracted experiment records, measurements, and provenance (never auto-approved)."""
+    initialize_database(db_path)
+    now = utc_now_iso()
+    exp_count = 0
+    meas_count = 0
+    prov_count = 0
+
+    with connect_db(db_path) as conn:
+        paper_row = conn.execute(
+            "SELECT paper_id FROM papers WHERE paper_id = ?", (paper_id,)
+        ).fetchone()
+        if paper_row is None:
+            raise KeyError(f"Unknown paper_id: {paper_id}")
+
+        for idx, exp in enumerate(experiments, start=1):
+            exp_id = str(exp.get("experiment_id") or f"{paper_id}::exp_{idx}")
+            # Never allow automated extraction to auto-approve
+            exp_status = str(exp.get("verification_status") or "pending")
+            if exp_status == "approved":
+                exp_status = "pending"
+            if exp_status not in ALLOWED_VERIFICATION_STATUSES:
+                exp_status = "needs_review"
+
+            pmax_basis = exp.get("pmax_basis")
+            if pmax_basis not in {"anode_area", "cathode_area", "reactor_volume"}:
+                pmax_basis = None
+
+            conn.execute(
+                """
+                INSERT INTO experiments (
+                    experiment_id, paper_id, experiment_label, reactor_configuration,
+                    substrate, anode_material, cathode_material, pmax_basis,
+                    pmax_measurement_method, verification_status, notes,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(experiment_id) DO UPDATE SET
+                    experiment_label = excluded.experiment_label,
+                    reactor_configuration = excluded.reactor_configuration,
+                    substrate = excluded.substrate,
+                    anode_material = excluded.anode_material,
+                    cathode_material = excluded.cathode_material,
+                    pmax_basis = excluded.pmax_basis,
+                    pmax_measurement_method = excluded.pmax_measurement_method,
+                    verification_status = excluded.verification_status,
+                    notes = excluded.notes,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    exp_id,
+                    paper_id,
+                    exp.get("experiment_label"),
+                    exp.get("reactor_configuration"),
+                    exp.get("substrate"),
+                    exp.get("anode_material"),
+                    exp.get("cathode_material"),
+                    pmax_basis,
+                    exp.get("pmax_measurement_method"),
+                    exp_status,
+                    exp.get("notes"),
+                    now,
+                    now,
+                ),
+            )
+            exp_count += 1
+
+            for param_name, field_data in (exp.get("measurements") or {}).items():
+                meas_id = f"{exp_id}::{param_name}"
+                method = str(field_data.get("extraction_method") or "reported")
+                if method not in ALLOWED_EXTRACTION_METHODS:
+                    method = "reported"
+                m_status = str(field_data.get("verification_status") or "pending")
+                if m_status == "approved":
+                    m_status = "pending"
+                if m_status not in ALLOWED_VERIFICATION_STATUSES:
+                    m_status = "needs_review"
+
+                reported = int(bool(field_data.get("reported", False)))
+                fig_flag = int(method == "figure_digitized")
+                is_flagged = int(bool(field_data.get("is_flagged", False)))
+                raw_val = field_data.get("raw_value")
+                raw_val_str = None if raw_val is None else str(raw_val)
+
+                conn.execute(
+                    """
+                    INSERT INTO measurements (
+                        measurement_id, experiment_id, paper_id, parameter_name,
+                        raw_value, raw_numeric, raw_unit, harmonized_value, harmonized_unit,
+                        reported, extraction_method, figure_digitized_flag,
+                        is_flagged, flag_reason, verification_status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(measurement_id) DO UPDATE SET
+                        raw_value = excluded.raw_value,
+                        raw_numeric = excluded.raw_numeric,
+                        raw_unit = excluded.raw_unit,
+                        harmonized_value = excluded.harmonized_value,
+                        harmonized_unit = excluded.harmonized_unit,
+                        reported = excluded.reported,
+                        extraction_method = excluded.extraction_method,
+                        figure_digitized_flag = excluded.figure_digitized_flag,
+                        is_flagged = excluded.is_flagged,
+                        flag_reason = excluded.flag_reason,
+                        verification_status = excluded.verification_status
+                    """,
+                    (
+                        meas_id,
+                        exp_id,
+                        paper_id,
+                        param_name,
+                        raw_val_str,
+                        field_data.get("raw_numeric"),
+                        field_data.get("raw_unit"),
+                        field_data.get("harmonized_value"),
+                        field_data.get("harmonized_unit"),
+                        reported,
+                        method,
+                        fig_flag,
+                        is_flagged,
+                        field_data.get("flag_reason"),
+                        m_status,
+                    ),
+                )
+                meas_count += 1
+
+                prov_id = f"{meas_id}::prov"
+                conn.execute(
+                    """
+                    INSERT INTO extraction_provenance (
+                        provenance_id, measurement_id, paper_id, doi, page_number,
+                        source_location, table_or_figure_id, source_text,
+                        extractor, extraction_confidence, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(provenance_id) DO UPDATE SET
+                        doi = excluded.doi,
+                        page_number = excluded.page_number,
+                        source_location = excluded.source_location,
+                        table_or_figure_id = excluded.table_or_figure_id,
+                        source_text = excluded.source_text,
+                        extractor = excluded.extractor,
+                        extraction_confidence = excluded.extraction_confidence
+                    """,
+                    (
+                        prov_id,
+                        meas_id,
+                        paper_id,
+                        doi,
+                        field_data.get("page_number"),
+                        field_data.get("source_location"),
+                        field_data.get("table_or_figure_id"),
+                        field_data.get("source_text"),
+                        extractor,
+                        field_data.get("extraction_confidence"),
+                        now,
+                    ),
+                )
+                prov_count += 1
+
+    return {"experiments": exp_count, "measurements": meas_count, "provenance": prov_count}
+
+
+def list_experiments(
+    db_path: Path,
+    paper_id: str | None = None,
+    verification_status: str | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch stored experiments with their measurements and provenance records."""
+    if not db_path.exists():
+        return []
+    sql = "SELECT * FROM experiments"
+    conditions: list[str] = []
+    params: list[Any] = []
+    if paper_id is not None:
+        conditions.append("paper_id = ?")
+        params.append(paper_id)
+    if verification_status is not None:
+        if verification_status not in ALLOWED_VERIFICATION_STATUSES:
+            raise ValueError(f"Invalid verification_status: {verification_status}")
+        conditions.append("verification_status = ?")
+        params.append(verification_status)
+    if conditions:
+        sql += " WHERE " + " AND ".join(conditions)
+    sql += " ORDER BY paper_id ASC, experiment_id ASC"
+
+    with connect_db(db_path) as conn:
+        exp_rows = conn.execute(sql, params).fetchall()
+        results: list[dict[str, Any]] = []
+        for exp in exp_rows:
+            exp_dict = dict(exp)
+            meas_rows = conn.execute(
+                """
+                SELECT m.*, ep.doi, ep.page_number, ep.source_location,
+                       ep.table_or_figure_id, ep.source_text, ep.extractor,
+                       ep.extraction_confidence
+                FROM measurements AS m
+                LEFT JOIN extraction_provenance AS ep ON ep.measurement_id = m.measurement_id
+                WHERE m.experiment_id = ?
+                ORDER BY m.parameter_name ASC
+                """,
+                (exp_dict["experiment_id"],),
+            ).fetchall()
+            exp_dict["measurements"] = [dict(m) for m in meas_rows]
+            results.append(exp_dict)
+    return results

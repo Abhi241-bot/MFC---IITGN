@@ -11,3 +11,9 @@
 - **Human verification gate:** Only human-approved records exported from the extraction SQLite database (`data/processed/` or verified `data/raw/` exports) may be consumed by modeling pipelines.
 - **Honest model framing:** Target model is framed as a physics-constrained tabular neural network (gray-box circuit layer + masked consistency loss), not a PDE-solving PINN.
 - **Git remote & branch:** Configured `origin` to `https://github.com/Abhi241-bot/MFC---IITGN.git` on `main`, pushing after every verified phase.
+
+## 2026-12-16 — Phase 1: Paper Discovery & SQLite Provenance Store
+- **SQLite 5-table schema (`src/mfc/extraction/database.py`):** Separated `papers`, `experiments`, `measurements`, `extraction_provenance`, and `verification_records` with foreign-key constraints and `CHECK` constraints on screening statuses, verification statuses, extraction methods, and `pmax_basis`.
+- **Verified-only export:** `export_verified_observations()` joins only `approved` experiments and `approved` measurements, exporting CSV/Parquet while keeping raw and harmonized columns distinct.
+- **Multi-API discovery (`src/mfc/extraction/paper_discovery.py`):** Queries OpenAlex, Crossref, and Semantic Scholar with YAML-configured rate limiting and `tenacity` retries. Unauthenticated Semantic Scholar calls can hit HTTP 429; per-API failures are isolated and logged as warnings so OpenAlex/Crossref results still succeed cleanly.
+- **Deduplication & screening guard:** Records deduplicate deterministically by normalized DOI first, then normalized title (never merging two distinct DOIs). Newly discovered papers always enter with `screening_status='identified'` and are never auto-classified as `included`.

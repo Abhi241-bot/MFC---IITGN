@@ -20,6 +20,11 @@ discovery:
     - openalex
     - crossref
     - semantic_scholar
+  api_endpoints:
+    openalex: "https://api.openalex.org/works"
+    crossref: "https://api.crossref.org/works"
+    semantic_scholar: "https://api.semanticscholar.org/graph/v1/paper/search"
+  user_agent: "mfc-pinn-research/0.1 (https://github.com/Abhi241-bot/MFC---IITGN)"
   queries:
     - "microbial fuel cell power density"
     - "microbial fuel cell coulombic efficiency"
@@ -28,9 +33,10 @@ discovery:
     - "microbial fuel cell substrate performance"
     - "microbial fuel cell polarization curves"
   pilot_limit: 5
+  per_query_fetch_limit: 10
   request_timeout_s: 30
   max_retries: 3
-  rate_limit_rps: 2.0
+  rate_limit_rps: 1.5
 
 extraction:
   llm_provider: configurable

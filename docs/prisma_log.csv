@@ -1,1 +1,6 @@
 record_id,doi,title,year,source,status,exclusion_reason
+doi:10.1016/j.jbiosc.2016.10.010,10.1016/j.jbiosc.2016.10.010,Phenol-degrading anode biofilm with high coulombic efficiency in graphite electrodes microbial fuel cell,2016,openalex,identified,
+doi:10.1016/j.jpowsour.2007.06.220,10.1016/j.jpowsour.2007.06.220,Enhanced Coulombic efficiency and power density of air-cathode microbial fuel cells with an improved cell configuration,2007,crossref;openalex,identified,
+doi:10.1021/acs.estlett.5b00180,10.1021/acs.estlett.5b00180,Assessment of Microbial Fuel Cell Configurations and Power Densities,2015,openalex,identified,
+doi:10.1515/green-2012-0027,10.1515/green-2012-0027,"Modelling and Simulation of Double Chamber Microbial Fuel Cell: Cell Voltage, Power Density and Temperature Variation with Process Parameters",2013,crossref,identified,
+doi:10.59720/15-019,10.59720/15-019,The Effect of Cobalt Biomineralization on Power Density in a Microbial Fuel Cell,2015,crossref,identified,

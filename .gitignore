@@ -19,6 +19,7 @@ build/
 
 # External PDFs & local caches/databases (must stay outside Git)
 data/pdfs/
+data/interim/parsed/
 *.pdf
 *.sqlite
 *.sqlite3

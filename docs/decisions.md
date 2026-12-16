@@ -23,3 +23,8 @@
 - **Legal-only retrieval priority:** Checks (1) user-supplied institutional links (`data/raw/institutional_links.csv` or explicit dict), (2) OA PDF URLs from metadata providers, and (3) Unpaywall API when `UNPAYWALL_EMAIL` is configured.
 - **No paywall bypass:** HTTP 401/403 responses or HTML landing/login pages (checked via `%PDF-` magic header) are recorded as `restricted` without attempting circumvention; missing links are recorded as `no_legal_link`.
 - **Database tracking:** `update_paper_pdf_status()` persists `pdf_status`, `pdf_local_path`, and `pdf_source_url` on `papers`.
+
+## 2026-12-17 — Phase 3: Document Parsing & Figure Preparation
+- **Dual-backend PDF parser (`src/mfc/extraction/document_parser.py`):** Configured Docling (`docling`) as the preferred structured parser with automatic OCR detection (`detect_needs_ocr()` checking per-page text density) and a PyMuPDF (`pymupdf`) + RapidOCR fallback for speed/resilience and scanned documents.
+- **Provenance preservation:** Extracts Abstract, Introduction, Materials & Methods, Experimental Conditions, Results, Tables, Figure captions, and relevant references while preserving `page_number`, `table_id`, `figure_id`, and `source_text`.
+- **Figure preparation & separate digitization store (`src/mfc/extraction/figure_extractor.py`, `database.py`):** Identifies polarization, power-density, and V–I figures by caption keywords, saves extracted/rendered images and WebPlotDigitizer prep manifests outside Git (`../mfc-pdfs/figures`), and stores digitized X/Y points separately in the `digitized_figures` SQLite table with axis units, calibration, calculation method, and `verification_status='pending'`.

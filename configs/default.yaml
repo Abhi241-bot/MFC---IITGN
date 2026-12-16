@@ -48,6 +48,37 @@ retrieval:
   rate_limit_rps: 1.0
   max_pdf_size_mb: 100
 
+parsing:
+  preferred_backend: "docling"
+  min_chars_per_page_for_text: 50
+  ocr_dpi: 200
+  parsed_cache_dir: "data/interim/parsed"
+
+figures:
+  output_dir: "../mfc-pdfs/figures"
+  render_dpi: 200
+  polarization_keywords:
+    - "polarization"
+    - "polarisation"
+    - "i-v"
+    - "v-i"
+    - "j-v"
+    - "current density"
+    - "cell voltage"
+  power_density_keywords:
+    - "power density"
+    - "power curve"
+    - "maximum power"
+    - "pmax"
+    - "mw/m"
+    - "w/m"
+  voltage_current_keywords:
+    - "voltage-current"
+    - "voltage vs"
+    - "current-voltage"
+    - "open circuit"
+    - "internal resistance"
+
 extraction:
   llm_provider: configurable
   llm_model: null

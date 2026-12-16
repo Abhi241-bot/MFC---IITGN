@@ -172,6 +172,28 @@ CREATE TABLE IF NOT EXISTS verification_records (
 
 CREATE INDEX IF NOT EXISTS idx_verification_target
     ON verification_records (target_type, target_id);
+
+CREATE TABLE IF NOT EXISTS digitized_figures (
+    figure_record_id TEXT PRIMARY KEY,
+    paper_id TEXT NOT NULL REFERENCES papers(paper_id) ON DELETE CASCADE,
+    figure_id TEXT NOT NULL,
+    original_figure_path TEXT NOT NULL,
+    page_number INTEGER,
+    caption TEXT,
+    figure_types_json TEXT NOT NULL DEFAULT '[]',
+    x_axis_unit TEXT,
+    y_axis_unit TEXT,
+    axis_calibration_json TEXT NOT NULL DEFAULT '{}',
+    digitized_points_json TEXT NOT NULL DEFAULT '[]',
+    calculation_method TEXT NOT NULL DEFAULT 'manual_digitization',
+    verification_status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (verification_status IN ('pending', 'approved', 'rejected', 'needs_review')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_digitized_figures_paper_id
+    ON digitized_figures (paper_id);
 """
 
 
@@ -604,3 +626,90 @@ def export_verified_observations(
         df.to_parquet(parquet_path, index=False)
 
     return df
+
+
+def save_digitized_figure(
+    db_path: Path,
+    *,
+    figure_record_id: str | None = None,
+    paper_id: str,
+    figure_id: str,
+    original_figure_path: str,
+    page_number: int | None = None,
+    caption: str | None = None,
+    figure_types: Sequence[str] = (),
+    x_axis_unit: str | None = None,
+    y_axis_unit: str | None = None,
+    axis_calibration: dict[str, Any] | None = None,
+    digitized_points: Sequence[dict[str, Any]] = (),
+    calculation_method: str = "manual_digitization",
+    verification_status: str = "pending",
+) -> str:
+    """Persist digitized figure metadata and points separately from raw text extractions."""
+    if verification_status not in ALLOWED_VERIFICATION_STATUSES:
+        raise ValueError(f"Invalid verification_status: {verification_status}")
+    initialize_database(db_path)
+    record_id = figure_record_id or str(uuid.uuid4())
+    now = utc_now_iso()
+    with connect_db(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO digitized_figures (
+                figure_record_id, paper_id, figure_id, original_figure_path,
+                page_number, caption, figure_types_json, x_axis_unit, y_axis_unit,
+                axis_calibration_json, digitized_points_json, calculation_method,
+                verification_status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(figure_record_id) DO UPDATE SET
+                x_axis_unit = excluded.x_axis_unit,
+                y_axis_unit = excluded.y_axis_unit,
+                axis_calibration_json = excluded.axis_calibration_json,
+                digitized_points_json = excluded.digitized_points_json,
+                calculation_method = excluded.calculation_method,
+                verification_status = excluded.verification_status,
+                updated_at = excluded.updated_at
+            """,
+            (
+                record_id,
+                paper_id,
+                figure_id,
+                original_figure_path,
+                page_number,
+                caption,
+                json.dumps(list(figure_types), ensure_ascii=False),
+                x_axis_unit,
+                y_axis_unit,
+                json.dumps(axis_calibration or {}, ensure_ascii=False),
+                json.dumps(list(digitized_points), ensure_ascii=False),
+                calculation_method,
+                verification_status,
+                now,
+                now,
+            ),
+        )
+    return record_id
+
+
+def list_digitized_figures(
+    db_path: Path,
+    paper_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Retrieve stored figure digitization records."""
+    if not db_path.exists():
+        return []
+    sql = "SELECT * FROM digitized_figures"
+    params: list[Any] = []
+    if paper_id is not None:
+        sql += " WHERE paper_id = ?"
+        params.append(paper_id)
+    sql += " ORDER BY page_number ASC, figure_id ASC"
+    with connect_db(db_path) as conn:
+        rows = conn.execute(sql, params).fetchall()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item["figure_types"] = json.loads(item.pop("figure_types_json") or "[]")
+        item["axis_calibration"] = json.loads(item.pop("axis_calibration_json") or "{}")
+        item["digitized_points"] = json.loads(item.pop("digitized_points_json") or "[]")
+        out.append(item)
+    return out

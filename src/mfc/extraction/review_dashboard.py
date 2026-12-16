@@ -127,6 +127,9 @@ def _render_papers_tab(db_path: Path, reviewer: str) -> None:
     filtered = [
         p for p in papers if not screen_filter or p["screening_status"] in screen_filter
     ]
+    if not filtered:
+        st.info("No papers match the selected screening status filter.")
+        return
 
     summary_df = pd.DataFrame(
         [
@@ -143,14 +146,16 @@ def _render_papers_tab(db_path: Path, reviewer: str) -> None:
             for p in filtered
         ]
     )
-    st.dataframe(summary_df, use_container_width=True, hide_index=True)
+    st.dataframe(summary_df, width="stretch", hide_index=True)
 
     selected_id = st.selectbox(
         "Inspect & screen paper",
         options=[p["paper_id"] for p in filtered],
         key="paper_select",
     )
-    selected = next(p for p in filtered if p["paper_id"] == selected_id)
+    selected = next((p for p in filtered if p["paper_id"] == selected_id), None)
+    if selected is None:
+        return
     with st.expander("Metadata, Abstract & PDF Provenance", expanded=True):
         st.markdown(f"**Title:** {selected['title']}")
         st.markdown(
@@ -205,6 +210,8 @@ def _render_experiments_tab(db_path: Path, reviewer: str) -> None:
         for e in experiments
     }
     choice = st.selectbox("Select experiment", options=list(exp_options.keys()), key="exp_select")
+    if not choice or choice not in exp_options:
+        return
     exp = exp_options[choice]
     exp_id = exp["experiment_id"]
 
@@ -282,7 +289,7 @@ def _render_experiments_tab(db_path: Path, reviewer: str) -> None:
 
     st.markdown("#### Measurements vs. Source Evidence")
     ev_df = build_evidence_dataframe(exp["measurements"])
-    st.dataframe(ev_df, use_container_width=True, hide_index=True)
+    st.dataframe(ev_df, width="stretch", hide_index=True)
 
     # Measurement edit + approval control
     meas_by_param = {m["parameter_name"]: m for m in exp["measurements"]}
@@ -315,7 +322,11 @@ def _render_experiments_tab(db_path: Path, reviewer: str) -> None:
 
         mb1, mb2, mb3, mb4 = st.columns(4)
         if mb1.button("Save Value Edit", key=f"save_m_{mid}"):
-            parsed_num = float(edit_num_str) if edit_num_str.strip() else None
+            try:
+                parsed_num = float(edit_num_str) if edit_num_str.strip() else None
+            except ValueError:
+                st.error("Raw numeric must be a valid number or blank.")
+                return
             edit_measurement_value(
                 db_path,
                 mid,
@@ -361,23 +372,21 @@ def _render_issues_tab(db_path: Path) -> None:
 
     st.markdown(f"**Unresolved Measurements ({len(issues['measurements'])}):**")
     if issues["measurements"]:
-        st.dataframe(
-            pd.DataFrame(issues["measurements"]), use_container_width=True, hide_index=True
-        )
+        st.dataframe(pd.DataFrame(issues["measurements"]), width="stretch", hide_index=True)
 
     st.markdown(f"**Unverified Experiments ({len(issues['experiments'])}):**")
     if issues["experiments"]:
-        st.dataframe(pd.DataFrame(issues["experiments"]), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(issues["experiments"]), width="stretch", hide_index=True)
 
     st.markdown(f"**Pending / Restricted Papers ({len(issues['papers'])}):**")
     if issues["papers"]:
-        st.dataframe(pd.DataFrame(issues["papers"]), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(issues["papers"]), width="stretch", hide_index=True)
 
     figs = list_digitized_figures(db_path)
     pending_figs = [f for f in figs if f["verification_status"] in {"pending", "needs_review"}]
     st.markdown(f"**Pending Digitized Figures ({len(pending_figs)}):**")
     if pending_figs:
-        st.dataframe(pd.DataFrame(pending_figs), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(pending_figs), width="stretch", hide_index=True)
 
 
 def _render_audit_tab(db_path: Path) -> None:
@@ -388,7 +397,7 @@ def _render_audit_tab(db_path: Path) -> None:
     if not records:
         st.info("No human verification actions recorded yet.")
         return
-    st.dataframe(pd.DataFrame(records), use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(records), width="stretch", hide_index=True)
 
 
 def render_dashboard(config_path: Path = DEFAULT_CONFIG_PATH) -> None:

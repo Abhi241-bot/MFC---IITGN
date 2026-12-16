@@ -191,3 +191,8 @@ def test_evidence_dataframe_and_streamlit_app_renders(tmp_path: Path) -> None:
     at.run(timeout=30)
     assert not at.exception
     assert any("MFC Literature Extraction" in t.value for t in at.title)
+
+    # Filtering to a status with zero matches must not raise StopIteration
+    at.multiselect[0].select("duplicate").run(timeout=30)
+    assert not at.exception
+    assert any("No papers match" in m.value for m in at.info)

@@ -90,9 +90,15 @@ extraction:
 
 validation:
   coulombic_efficiency_bounds: [0.0, 100.0]
-  ocv_plausible_bounds_v: [0.1, 1.5]
+  cod_removal_bounds: [0.0, 100.0]
+  cod_mg_l_bounds: [0.0, 200000.0]
+  ocv_plausible_bounds_v: [0.05, 1.5]
   ph_bounds: [0.0, 14.0]
   temperature_c_bounds: [0.0, 100.0]
+  pmax_mw_m2_bounds: [0.0, 50000.0]
+  pmax_w_m3_bounds: [0.0, 5000.0]
+  vip_upper_tolerance: 0.25
+  vip_lower_factor: 0.05
 
 modeling:
   target_column: log10_pmax_mw_m2_anode

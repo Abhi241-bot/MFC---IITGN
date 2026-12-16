@@ -925,3 +925,81 @@ def list_experiments(
             exp_dict["measurements"] = [dict(m) for m in meas_rows]
             results.append(exp_dict)
     return results
+
+
+def apply_validation_flags(
+    db_path: Path,
+    validated_experiments: Sequence[dict[str, Any]],
+) -> dict[str, int]:
+    """Persist validation flags without ever overwriting raw values or auto-approving."""
+    initialize_database(db_path)
+    now = utc_now_iso()
+    flagged_experiments = 0
+    flagged_measurements = 0
+
+    with connect_db(db_path) as conn:
+        for exp in validated_experiments:
+            exp_id = str(exp["experiment_id"])
+            exp_flagged = bool(exp.get("is_flagged", False))
+            exp_issues = exp.get("validation_issues") or []
+            if exp_flagged:
+                flagged_experiments += 1
+                existing_exp = conn.execute(
+                    "SELECT verification_status, notes FROM experiments WHERE experiment_id = ?",
+                    (exp_id,),
+                ).fetchone()
+                if existing_exp is not None:
+                    cur_status = existing_exp["verification_status"]
+                    new_status = "needs_review" if cur_status == "pending" else cur_status
+                    issue_summary = "; ".join(
+                        str(i.get("message") or i) for i in exp_issues
+                    )
+                    prev_notes = existing_exp["notes"] or ""
+                    combined_notes = (
+                        f"{prev_notes} | Validator: {issue_summary}".strip(" |")
+                        if issue_summary and issue_summary not in prev_notes
+                        else (prev_notes or None)
+                    )
+                    conn.execute(
+                        """
+                        UPDATE experiments
+                        SET verification_status = ?, notes = ?, updated_at = ?
+                        WHERE experiment_id = ?
+                        """,
+                        (new_status, combined_notes, now, exp_id),
+                    )
+
+            measurements = exp.get("measurements")
+            meas_items = (
+                list(measurements.items())
+                if isinstance(measurements, dict)
+                else [(m["parameter_name"], m) for m in (measurements or [])]
+            )
+            for param_name, mdata in meas_items:
+                if not mdata.get("is_flagged"):
+                    continue
+                meas_id = str(mdata.get("measurement_id") or f"{exp_id}::{param_name}")
+                existing_m = conn.execute(
+                    "SELECT verification_status FROM measurements WHERE measurement_id = ?",
+                    (meas_id,),
+                ).fetchone()
+                if existing_m is None:
+                    continue
+                cur_m_status = existing_m["verification_status"]
+                new_m_status = "needs_review" if cur_m_status == "pending" else cur_m_status
+                conn.execute(
+                    """
+                    UPDATE measurements
+                    SET is_flagged = 1,
+                        flag_reason = ?,
+                        verification_status = ?
+                    WHERE measurement_id = ?
+                    """,
+                    (mdata.get("flag_reason"), new_m_status, meas_id),
+                )
+                flagged_measurements += 1
+
+    return {
+        "flagged_experiments": flagged_experiments,
+        "flagged_measurements": flagged_measurements,
+    }

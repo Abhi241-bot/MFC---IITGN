@@ -100,6 +100,13 @@ validation:
   vip_upper_tolerance: 0.25
   vip_lower_factor: 0.05
 
+pipeline:
+  checkpoint_file: data/interim/pipeline_checkpoint.json
+  log_file: data/interim/pipeline.log
+  extract_figures: true
+  require_llm: false
+  sync_prisma: true
+
 modeling:
   target_column: log10_pmax_mw_m2_anode
   n_splits: 5

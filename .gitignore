@@ -20,10 +20,12 @@ build/
 # External PDFs & local caches/databases (must stay outside Git)
 data/pdfs/
 data/interim/parsed/
+data/interim/pipeline_checkpoint.json
 *.pdf
 *.sqlite
 *.sqlite3
 *.db
+*.log
 .cache/
 
 # Notebooks & OS junk
@@ -31,6 +33,7 @@ data/interim/parsed/
 .DS_Store
 Thumbs.db
 
-# Large intermediate/raw binaries if placed locally
+# Large intermediate/raw binaries & generated dataset exports
 *.parquet
+data/processed/verified_observations.csv
 !docs/prisma_log.csv

@@ -41,3 +41,8 @@
 ## 2026-12-17 — Phase 6: Human Verification Dashboard & Audit Logging
 - **Streamlit verification UI (`src/mfc/extraction/review_dashboard.py`):** Provides tabs for (1) discovered papers & PRISMA screening, (2) experiment/measurement comparison against source quotes & page/table IDs with inline editing and approve/reject controls, (3) unresolved issues queue, and (4) chronological `verification_records` audit trail, plus sidebar export of approved-only CSV/Parquet files.
 - **Audit-logged edits (`database.py`):** `edit_measurement_value()` and `edit_experiment_metadata()` log JSON before/after snapshots to `verification_records` and reset measurement status to `pending` so edited values still require explicit human approval before export.
+
+## 2026-12-17 — Phase 7: End-to-End Checkpointed Pipeline Orchestration
+- **Checkpointing & resume (`src/mfc/extraction/pipeline.py`, `database.py`):** Added `pipeline_checkpoints` SQLite table plus `data/interim/pipeline_checkpoint.json` tracking per-paper stage progress (`discovered` -> `pdf_retrieved` -> `parsed` -> `extracted` -> `validated`). Resuming skips completed papers and retries failed/incomplete papers from their last incomplete stage.
+- **Caching & incremental runs:** Parsed PDF outputs are cached as JSON under `data/interim/parsed/` (gitignored) so resumed runs avoid re-parsing; newly discovered papers process incrementally while already-validated and excluded papers are skipped.
+- **Human verification gate before export:** `run_pipeline()` validates non-destructively and exports `verified_observations.csv`/`.parquet` containing **only** human-approved observations, reporting pending verification counts for `review_dashboard.py`.

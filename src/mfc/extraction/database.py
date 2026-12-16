@@ -194,6 +194,15 @@ CREATE TABLE IF NOT EXISTS digitized_figures (
 
 CREATE INDEX IF NOT EXISTS idx_digitized_figures_paper_id
     ON digitized_figures (paper_id);
+
+CREATE TABLE IF NOT EXISTS pipeline_checkpoints (
+    paper_id TEXT PRIMARY KEY REFERENCES papers(paper_id) ON DELETE CASCADE,
+    last_stage TEXT NOT NULL,
+    stage_status TEXT NOT NULL CHECK (stage_status IN ('completed', 'skipped', 'failed')),
+    parsed_cache_path TEXT,
+    error_message TEXT,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -1441,3 +1450,56 @@ def get_pipeline_overview(db_path: Path) -> dict[str, Any]:
         "flagged_measurements": int(flagged_meas),
         "digitized_figures": int(digitized_figs),
     }
+
+
+def upsert_checkpoint(
+    db_path: Path,
+    *,
+    paper_id: str,
+    last_stage: str,
+    stage_status: str,
+    parsed_cache_path: str | None = None,
+    error_message: str | None = None,
+) -> None:
+    """Persist per-paper pipeline stage checkpoint for resume and incremental runs."""
+    if stage_status not in {"completed", "skipped", "failed"}:
+        raise ValueError(f"Invalid stage_status: {stage_status}")
+    initialize_database(db_path)
+    now = utc_now_iso()
+    with connect_db(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO pipeline_checkpoints (
+                paper_id, last_stage, stage_status, parsed_cache_path, error_message, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(paper_id) DO UPDATE SET
+                last_stage = excluded.last_stage,
+                stage_status = excluded.stage_status,
+                parsed_cache_path = COALESCE(excluded.parsed_cache_path, parsed_cache_path),
+                error_message = excluded.error_message,
+                updated_at = excluded.updated_at
+            """,
+            (paper_id, last_stage, stage_status, parsed_cache_path, error_message, now),
+        )
+
+
+def get_checkpoint(db_path: Path, paper_id: str) -> dict[str, Any] | None:
+    """Return the pipeline checkpoint row for one paper, if any."""
+    if not db_path.exists():
+        return None
+    with connect_db(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM pipeline_checkpoints WHERE paper_id = ?", (paper_id,)
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def list_checkpoints(db_path: Path) -> list[dict[str, Any]]:
+    """Return all pipeline checkpoint rows."""
+    if not db_path.exists():
+        return []
+    with connect_db(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM pipeline_checkpoints ORDER BY updated_at ASC"
+        ).fetchall()
+    return [dict(r) for r in rows]

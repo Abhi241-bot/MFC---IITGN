@@ -37,3 +37,7 @@
 ## 2026-12-17 — Phase 5: Non-Destructive Data Validation & Consistency Checks
 - **Non-destructive validator (`src/mfc/extraction/data_validator.py`):** Checks unit consistency, missing critical fields & provenance completeness, within-paper and cross-paper duplicate experiments, physical bounds (areas, volume, resistance, temperature, pH, OCV), COD/CE ranges, `pmax_basis` vs unit alignment, and $V$–$I$–$P$ consistency against both $\text{OCV}^2 / (4 R_{\text{int}})$ and digitized polarization curve intercepts.
 - **Preservation guarantee:** Raw values and units are never overwritten or auto-corrected; suspicious records are flagged (`is_flagged=True`, `flag_reason`, `verification_status='needs_review'`) via `apply_validation_flags()` in `database.py`.
+
+## 2026-12-17 — Phase 6: Human Verification Dashboard & Audit Logging
+- **Streamlit verification UI (`src/mfc/extraction/review_dashboard.py`):** Provides tabs for (1) discovered papers & PRISMA screening, (2) experiment/measurement comparison against source quotes & page/table IDs with inline editing and approve/reject controls, (3) unresolved issues queue, and (4) chronological `verification_records` audit trail, plus sidebar export of approved-only CSV/Parquet files.
+- **Audit-logged edits (`database.py`):** `edit_measurement_value()` and `edit_experiment_metadata()` log JSON before/after snapshots to `verification_records` and reset measurement status to `pending` so edited values still require explicit human approval before export.

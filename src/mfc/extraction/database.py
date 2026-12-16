@@ -1003,3 +1003,441 @@ def apply_validation_flags(
         "flagged_experiments": flagged_experiments,
         "flagged_measurements": flagged_measurements,
     }
+
+
+_UNSET = object()
+
+
+def _log_verification(
+    conn: sqlite3.Connection,
+    *,
+    target_type: str,
+    target_id: str,
+    reviewer: str,
+    decision: str,
+    previous_value: str | None,
+    new_value: str | None,
+    comment: str | None,
+    reviewed_at: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO verification_records (
+            verification_id, target_type, target_id, reviewer, decision,
+            previous_value, new_value, comment, reviewed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            str(uuid.uuid4()),
+            target_type,
+            target_id,
+            reviewer,
+            decision,
+            previous_value,
+            new_value,
+            comment,
+            reviewed_at,
+        ),
+    )
+
+
+def review_experiment(
+    db_path: Path,
+    experiment_id: str,
+    decision: str,
+    reviewer: str,
+    comment: str | None = None,
+) -> None:
+    """Approve, reject, or flag an extracted experiment and log audit trail."""
+    if decision not in ALLOWED_VERIFICATION_STATUSES:
+        raise ValueError(f"Invalid verification decision: {decision}")
+    now = utc_now_iso()
+    with connect_db(db_path) as conn:
+        existing = conn.execute(
+            "SELECT verification_status FROM experiments WHERE experiment_id = ?",
+            (experiment_id,),
+        ).fetchone()
+        if existing is None:
+            raise KeyError(f"Unknown experiment_id: {experiment_id}")
+        prev = existing["verification_status"]
+        conn.execute(
+            """
+            UPDATE experiments
+            SET verification_status = ?, updated_at = ?
+            WHERE experiment_id = ?
+            """,
+            (decision, now, experiment_id),
+        )
+        _log_verification(
+            conn,
+            target_type="experiment",
+            target_id=experiment_id,
+            reviewer=reviewer,
+            decision=decision,
+            previous_value=prev,
+            new_value=decision,
+            comment=comment,
+            reviewed_at=now,
+        )
+
+
+def review_measurement(
+    db_path: Path,
+    measurement_id: str,
+    decision: str,
+    reviewer: str,
+    comment: str | None = None,
+    clear_flag: bool = False,
+) -> None:
+    """Approve, reject, or flag an extracted measurement and log audit trail."""
+    if decision not in ALLOWED_VERIFICATION_STATUSES:
+        raise ValueError(f"Invalid verification decision: {decision}")
+    now = utc_now_iso()
+    with connect_db(db_path) as conn:
+        existing = conn.execute(
+            "SELECT verification_status, is_flagged FROM measurements WHERE measurement_id = ?",
+            (measurement_id,),
+        ).fetchone()
+        if existing is None:
+            raise KeyError(f"Unknown measurement_id: {measurement_id}")
+        prev = existing["verification_status"]
+        new_flagged = 0 if (clear_flag or decision == "approved") else existing["is_flagged"]
+        conn.execute(
+            """
+            UPDATE measurements
+            SET verification_status = ?, is_flagged = ?
+            WHERE measurement_id = ?
+            """,
+            (decision, new_flagged, measurement_id),
+        )
+        _log_verification(
+            conn,
+            target_type="measurement",
+            target_id=measurement_id,
+            reviewer=reviewer,
+            decision=decision,
+            previous_value=prev,
+            new_value=decision,
+            comment=comment,
+            reviewed_at=now,
+        )
+
+
+def edit_measurement_value(
+    db_path: Path,
+    measurement_id: str,
+    *,
+    reviewer: str,
+    raw_value: Any = _UNSET,
+    raw_numeric: Any = _UNSET,
+    raw_unit: Any = _UNSET,
+    harmonized_value: Any = _UNSET,
+    harmonized_unit: Any = _UNSET,
+    reported: Any = _UNSET,
+    comment: str | None = None,
+) -> None:
+    """Edit a measurement with full before/after audit logging; requires explicit re-approval."""
+    now = utc_now_iso()
+    with connect_db(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM measurements WHERE measurement_id = ?", (measurement_id,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"Unknown measurement_id: {measurement_id}")
+
+        prev_snapshot = {
+            "raw_value": row["raw_value"],
+            "raw_numeric": row["raw_numeric"],
+            "raw_unit": row["raw_unit"],
+            "harmonized_value": row["harmonized_value"],
+            "harmonized_unit": row["harmonized_unit"],
+            "reported": bool(row["reported"]),
+            "verification_status": row["verification_status"],
+        }
+
+        new_raw_val = (
+            row["raw_value"]
+            if raw_value is _UNSET
+            else (None if raw_value is None else str(raw_value))
+        )
+        new_raw_num = row["raw_numeric"] if raw_numeric is _UNSET else raw_numeric
+        new_raw_unit = row["raw_unit"] if raw_unit is _UNSET else raw_unit
+        new_harm_val = row["harmonized_value"] if harmonized_value is _UNSET else harmonized_value
+        new_harm_unit = row["harmonized_unit"] if harmonized_unit is _UNSET else harmonized_unit
+        new_reported = row["reported"] if reported is _UNSET else int(bool(reported))
+
+        conn.execute(
+            """
+            UPDATE measurements
+            SET raw_value = ?,
+                raw_numeric = ?,
+                raw_unit = ?,
+                harmonized_value = ?,
+                harmonized_unit = ?,
+                reported = ?,
+                verification_status = 'pending'
+            WHERE measurement_id = ?
+            """,
+            (
+                new_raw_val,
+                new_raw_num,
+                new_raw_unit,
+                new_harm_val,
+                new_harm_unit,
+                new_reported,
+                measurement_id,
+            ),
+        )
+        new_snapshot = {
+            "raw_value": new_raw_val,
+            "raw_numeric": new_raw_num,
+            "raw_unit": new_raw_unit,
+            "harmonized_value": new_harm_val,
+            "harmonized_unit": new_harm_unit,
+            "reported": bool(new_reported),
+            "verification_status": "pending",
+        }
+        _log_verification(
+            conn,
+            target_type="measurement",
+            target_id=measurement_id,
+            reviewer=reviewer,
+            decision="edited",
+            previous_value=json.dumps(prev_snapshot, ensure_ascii=False),
+            new_value=json.dumps(new_snapshot, ensure_ascii=False),
+            comment=comment,
+            reviewed_at=now,
+        )
+
+
+def edit_experiment_metadata(
+    db_path: Path,
+    experiment_id: str,
+    *,
+    reviewer: str,
+    experiment_label: Any = _UNSET,
+    reactor_configuration: Any = _UNSET,
+    substrate: Any = _UNSET,
+    anode_material: Any = _UNSET,
+    cathode_material: Any = _UNSET,
+    pmax_basis: Any = _UNSET,
+    pmax_measurement_method: Any = _UNSET,
+    comment: str | None = None,
+) -> None:
+    """Edit experiment-level metadata with before/after audit logging."""
+    now = utc_now_iso()
+    with connect_db(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM experiments WHERE experiment_id = ?", (experiment_id,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"Unknown experiment_id: {experiment_id}")
+
+        prev_snapshot = {
+            "experiment_label": row["experiment_label"],
+            "reactor_configuration": row["reactor_configuration"],
+            "substrate": row["substrate"],
+            "anode_material": row["anode_material"],
+            "cathode_material": row["cathode_material"],
+            "pmax_basis": row["pmax_basis"],
+            "pmax_measurement_method": row["pmax_measurement_method"],
+        }
+
+        new_basis = row["pmax_basis"] if pmax_basis is _UNSET else pmax_basis
+        if new_basis not in (None, "anode_area", "cathode_area", "reactor_volume"):
+            raise ValueError(f"Invalid pmax_basis: {new_basis}")
+
+        new_snapshot = {
+            "experiment_label": (
+                row["experiment_label"] if experiment_label is _UNSET else experiment_label
+            ),
+            "reactor_configuration": (
+                row["reactor_configuration"]
+                if reactor_configuration is _UNSET
+                else reactor_configuration
+            ),
+            "substrate": row["substrate"] if substrate is _UNSET else substrate,
+            "anode_material": row["anode_material"] if anode_material is _UNSET else anode_material,
+            "cathode_material": (
+                row["cathode_material"] if cathode_material is _UNSET else cathode_material
+            ),
+            "pmax_basis": new_basis,
+            "pmax_measurement_method": (
+                row["pmax_measurement_method"]
+                if pmax_measurement_method is _UNSET
+                else pmax_measurement_method
+            ),
+        }
+
+        conn.execute(
+            """
+            UPDATE experiments
+            SET experiment_label = ?,
+                reactor_configuration = ?,
+                substrate = ?,
+                anode_material = ?,
+                cathode_material = ?,
+                pmax_basis = ?,
+                pmax_measurement_method = ?,
+                updated_at = ?
+            WHERE experiment_id = ?
+            """,
+            (
+                new_snapshot["experiment_label"],
+                new_snapshot["reactor_configuration"],
+                new_snapshot["substrate"],
+                new_snapshot["anode_material"],
+                new_snapshot["cathode_material"],
+                new_snapshot["pmax_basis"],
+                new_snapshot["pmax_measurement_method"],
+                now,
+                experiment_id,
+            ),
+        )
+        _log_verification(
+            conn,
+            target_type="experiment",
+            target_id=experiment_id,
+            reviewer=reviewer,
+            decision="edited",
+            previous_value=json.dumps(prev_snapshot, ensure_ascii=False),
+            new_value=json.dumps(new_snapshot, ensure_ascii=False),
+            comment=comment,
+            reviewed_at=now,
+        )
+
+
+def list_unresolved_issues(db_path: Path) -> dict[str, list[dict[str, Any]]]:
+    """Return all unresolved screening, PDF retrieval, extraction, and figure review items."""
+    if not db_path.exists():
+        return {"papers": [], "experiments": [], "measurements": [], "digitized_figures": []}
+
+    with connect_db(db_path) as conn:
+        papers = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT paper_id, doi, title, screening_status, pdf_status, pdf_source_url
+                FROM papers
+                WHERE screening_status = 'identified'
+                   OR (screening_status != 'excluded' AND pdf_status != 'downloaded')
+                ORDER BY discovered_at ASC
+                """
+            ).fetchall()
+        ]
+        experiments = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT e.experiment_id, e.paper_id, p.title, e.experiment_label,
+                       e.pmax_basis, e.verification_status, e.notes
+                FROM experiments AS e
+                JOIN papers AS p ON p.paper_id = e.paper_id
+                WHERE e.verification_status IN ('pending', 'needs_review')
+                ORDER BY e.paper_id ASC, e.experiment_id ASC
+                """
+            ).fetchall()
+        ]
+        measurements = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT m.measurement_id, m.experiment_id, m.paper_id, m.parameter_name,
+                       m.raw_value, m.raw_unit, m.reported, m.extraction_method,
+                       m.is_flagged, m.flag_reason, m.verification_status,
+                       ep.page_number, ep.table_or_figure_id, ep.source_text
+                FROM measurements AS m
+                LEFT JOIN extraction_provenance AS ep ON ep.measurement_id = m.measurement_id
+                WHERE m.is_flagged = 1
+                   OR (m.reported = 1 AND m.verification_status IN ('pending', 'needs_review'))
+                ORDER BY m.paper_id ASC, m.experiment_id ASC, m.parameter_name ASC
+                """
+            ).fetchall()
+        ]
+        figures = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT figure_record_id, paper_id, figure_id, page_number,
+                       verification_status, original_figure_path
+                FROM digitized_figures
+                WHERE verification_status IN ('pending', 'needs_review')
+                ORDER BY paper_id ASC, page_number ASC
+                """
+            ).fetchall()
+        ]
+
+    return {
+        "papers": papers,
+        "experiments": experiments,
+        "measurements": measurements,
+        "digitized_figures": figures,
+    }
+
+
+def list_verification_records(db_path: Path, limit: int = 100) -> list[dict[str, Any]]:
+    """Return recent verification and edit audit entries."""
+    if not db_path.exists():
+        return []
+    with connect_db(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM verification_records
+            ORDER BY reviewed_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_pipeline_overview(db_path: Path) -> dict[str, Any]:
+    """Compute counts across papers, experiments, measurements, and digitized figures."""
+    if not db_path.exists():
+        return {
+            "total_papers": 0,
+            "screening_counts": {},
+            "pdf_counts": {},
+            "experiment_counts": {},
+            "measurement_counts": {},
+            "flagged_measurements": 0,
+            "digitized_figures": 0,
+        }
+
+    with connect_db(db_path) as conn:
+        total_papers = conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
+        screening_counts = dict(
+            conn.execute(
+                "SELECT screening_status, COUNT(*) FROM papers GROUP BY screening_status"
+            ).fetchall()
+        )
+        pdf_counts = dict(
+            conn.execute(
+                "SELECT pdf_status, COUNT(*) FROM papers GROUP BY pdf_status"
+            ).fetchall()
+        )
+        exp_counts = dict(
+            conn.execute(
+                "SELECT verification_status, COUNT(*) FROM experiments GROUP BY verification_status"
+            ).fetchall()
+        )
+        meas_counts = dict(
+            conn.execute(
+                "SELECT verification_status, COUNT(*) FROM measurements "
+                "GROUP BY verification_status"
+            ).fetchall()
+        )
+        flagged_meas = conn.execute(
+            "SELECT COUNT(*) FROM measurements WHERE is_flagged = 1"
+        ).fetchone()[0]
+        digitized_figs = conn.execute("SELECT COUNT(*) FROM digitized_figures").fetchone()[0]
+
+    return {
+        "total_papers": int(total_papers),
+        "screening_counts": screening_counts,
+        "pdf_counts": pdf_counts,
+        "experiment_counts": exp_counts,
+        "measurement_counts": meas_counts,
+        "flagged_measurements": int(flagged_meas),
+        "digitized_figures": int(digitized_figs),
+    }

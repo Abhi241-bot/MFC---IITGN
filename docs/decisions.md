@@ -17,3 +17,9 @@
 - **Verified-only export:** `export_verified_observations()` joins only `approved` experiments and `approved` measurements, exporting CSV/Parquet while keeping raw and harmonized columns distinct.
 - **Multi-API discovery (`src/mfc/extraction/paper_discovery.py`):** Queries OpenAlex, Crossref, and Semantic Scholar with YAML-configured rate limiting and `tenacity` retries. Unauthenticated Semantic Scholar calls can hit HTTP 429; per-API failures are isolated and logged as warnings so OpenAlex/Crossref results still succeed cleanly.
 - **Deduplication & screening guard:** Records deduplicate deterministically by normalized DOI first, then normalized title (never merging two distinct DOIs). Newly discovered papers always enter with `screening_status='identified'` and are never auto-classified as `included`.
+
+## 2026-12-17 — Phase 2: Legal PDF Retrieval
+- **External storage enforcement (`src/mfc/extraction/pdf_downloader.py`):** `ensure_outside_git()` enforces that PDFs cannot be written inside the Git repository tree; default storage is `../mfc-pdfs`.
+- **Legal-only retrieval priority:** Checks (1) user-supplied institutional links (`data/raw/institutional_links.csv` or explicit dict), (2) OA PDF URLs from metadata providers, and (3) Unpaywall API when `UNPAYWALL_EMAIL` is configured.
+- **No paywall bypass:** HTTP 401/403 responses or HTML landing/login pages (checked via `%PDF-` magic header) are recorded as `restricted` without attempting circumvention; missing links are recorded as `no_legal_link`.
+- **Database tracking:** `update_paper_pdf_status()` persists `pdf_status`, `pdf_local_path`, and `pdf_source_url` on `papers`.

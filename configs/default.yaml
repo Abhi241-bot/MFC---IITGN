@@ -38,6 +38,16 @@ discovery:
   max_retries: 3
   rate_limit_rps: 1.5
 
+retrieval:
+  unpaywall_api_url: "https://api.unpaywall.org/v2"
+  unpaywall_email_env: "UNPAYWALL_EMAIL"
+  institutional_links_file: "data/raw/institutional_links.csv"
+  user_agent: "mfc-pinn-research/0.1 (https://github.com/Abhi241-bot/MFC---IITGN)"
+  request_timeout_s: 30
+  max_retries: 3
+  rate_limit_rps: 1.0
+  max_pdf_size_mb: 100
+
 extraction:
   llm_provider: configurable
   llm_model: null

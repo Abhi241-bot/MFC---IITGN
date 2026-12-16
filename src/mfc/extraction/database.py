@@ -27,6 +27,9 @@ ALLOWED_VERIFICATION_STATUSES = frozenset(
 ALLOWED_EXTRACTION_METHODS = frozenset(
     {"reported", "calculated", "figure_digitized"}
 )
+ALLOWED_PDF_STATUSES = frozenset(
+    {"pending", "downloaded", "no_legal_link", "restricted", "failed"}
+)
 
 VERIFIED_EXPORT_COLUMNS = [
     "experiment_id",
@@ -454,6 +457,36 @@ def update_paper_screening(
                 comment,
                 now,
             ),
+        )
+
+
+def update_paper_pdf_status(
+    db_path: Path,
+    paper_id: str,
+    pdf_status: str,
+    pdf_local_path: str | None = None,
+    pdf_source_url: str | None = None,
+) -> None:
+    """Record legal PDF retrieval status, external local path, and source URL."""
+    if pdf_status not in ALLOWED_PDF_STATUSES:
+        raise ValueError(f"Invalid pdf_status: {pdf_status}")
+    now = utc_now_iso()
+    with connect_db(db_path) as conn:
+        existing = conn.execute(
+            "SELECT paper_id FROM papers WHERE paper_id = ?", (paper_id,)
+        ).fetchone()
+        if existing is None:
+            raise KeyError(f"Unknown paper_id: {paper_id}")
+        conn.execute(
+            """
+            UPDATE papers
+            SET pdf_status = ?,
+                pdf_local_path = COALESCE(?, pdf_local_path),
+                pdf_source_url = COALESCE(?, pdf_source_url),
+                updated_at = ?
+            WHERE paper_id = ?
+            """,
+            (pdf_status, pdf_local_path, pdf_source_url, now, paper_id),
         )
 
 

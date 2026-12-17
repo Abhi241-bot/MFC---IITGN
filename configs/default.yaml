@@ -117,6 +117,21 @@ modeling:
   loss_weights:
     ocv: 0.3
     r_area: 0.3
+    consistency: 0.2
+    residual_l2: 0.01
+  training:
+    hidden_dim: 64
+    dropout: 0.1
+    learning_rate: 0.003
+    weight_decay: 0.0001
+    batch_size: 32
+    max_epochs: 200
+    patience: 20
+    inner_n_splits: 3
+    tuning_grid:
+      hidden_dim: [32, 64]
+      learning_rate: [0.001, 0.003]
+      w_ocv: [0.1, 0.3]
   design_numeric_features:
     - anode_area_m2
     - cathode_area_m2

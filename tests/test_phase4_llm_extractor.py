@@ -230,3 +230,35 @@ def test_extract_experiments_enforces_nulls_flags_and_no_auto_approval(tmp_path:
     assert len(stored[0]["measurements"]) == 18
     assert all(m["verification_status"] != "approved" for e in stored for m in e["measurements"])
     assert export_verified_observations(db_path).empty
+
+
+def test_extract_experiments_accepts_top_level_json_list() -> None:
+    """Normalizes top-level JSON list responses from providers into PaperExtractionResponse."""
+    list_payload = [
+        {
+            "experiment_label": "MFC-List",
+            "pmax_basis": "anode_area",
+            "maximum_power_density": {
+                "raw_value": "512",
+                "raw_unit": "mW/m2",
+                "reported": True,
+                "extraction_method": "reported",
+                "page_number": 3,
+                "source_location": "Table 1",
+                "source_text": "MFC-List achieved 512 mW/m2",
+                "extraction_confidence": 0.9,
+            },
+        }
+    ]
+    wrapped_payload = [{"is_primary_experimental_study": True, "experiments": list_payload}]
+
+    for candidate in (list_payload, wrapped_payload):
+        records = extract_experiments(
+            _sample_parsed_doc(),
+            paper_id="doi:10.1000/mfc.list",
+            doi="10.1000/mfc.list",
+            provider=lambda _s, _u, data=candidate: json.dumps(data),
+        )
+        assert len(records) == 1
+        assert records[0]["experiment_label"] == "MFC-List"
+        assert records[0]["measurements"]["maximum_power_density"]["raw_value"] == "512"

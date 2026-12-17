@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -10,7 +11,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from mfc.extraction.database import save_extracted_experiments
@@ -50,6 +51,7 @@ class ExtractionConfig:
     temperature: float
     max_tokens: int
     max_retries: int
+    request_timeout_s: float
     low_confidence_threshold: float
     require_human_approval: bool
 
@@ -65,6 +67,7 @@ def load_extraction_config(config_path: Path = DEFAULT_CONFIG_PATH) -> Extractio
         temperature=float(ext["temperature"]),
         max_tokens=int(ext.get("max_tokens", 4096)),
         max_retries=int(ext.get("max_retries", 3)),
+        request_timeout_s=float(ext.get("request_timeout_s", 60.0)),
         low_confidence_threshold=float(ext.get("low_confidence_threshold", 0.7)),
         require_human_approval=bool(ext.get("require_human_approval", True)),
     )
@@ -95,6 +98,16 @@ class LiteLLMProvider:
     """Configurable multi-provider LLM client backed by LiteLLM."""
 
     def __init__(self, config: ExtractionConfig) -> None:
+        try:
+            from dotenv import load_dotenv
+
+            env_path = Path(".env")
+            if env_path.exists():
+                load_dotenv(dotenv_path=env_path)
+        except ImportError:
+            pass
+        if not os.getenv("GEMINI_API_KEY") and os.getenv("GOOGLE_API_KEY"):
+            os.environ["GEMINI_API_KEY"] = os.environ["GOOGLE_API_KEY"]
         if not config.llm_model:
             raise ValueError(
                 "extraction.llm_model is not configured in configs/default.yaml "
@@ -104,10 +117,13 @@ class LiteLLMProvider:
         self._temperature = config.temperature
         self._max_tokens = config.max_tokens
         self._max_retries = config.max_retries
+        self._timeout = config.request_timeout_s
 
     def complete(self, system_prompt: str, user_prompt: str) -> str:
         """Call LiteLLM completion with retry logic and JSON response formatting."""
         import litellm
+
+        litellm.drop_params = True
 
         @retry(
             stop=stop_after_attempt(max(1, self._max_retries)),
@@ -115,16 +131,32 @@ class LiteLLMProvider:
             reraise=True,
         )
         def _call() -> str:
-            response = litellm.completion(
-                model=self.model_name,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                temperature=self._temperature,
-                max_tokens=self._max_tokens,
-                response_format={"type": "json_object"},
-            )
+            try:
+                response = litellm.completion(
+                    model=self.model_name,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    temperature=self._temperature,
+                    max_tokens=self._max_tokens,
+                    timeout=self._timeout,
+                    response_format=PaperExtractionResponse,
+                )
+            except Exception as exc:
+                if "response_format" not in str(exc).lower() and "schema" not in str(exc).lower():
+                    raise
+                response = litellm.completion(
+                    model=self.model_name,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    temperature=self._temperature,
+                    max_tokens=self._max_tokens,
+                    timeout=self._timeout,
+                    response_format={"type": "json_object"},
+                )
             content = response.choices[0].message.content
             if not content:
                 raise ValueError("Empty response returned by LLM provider")
@@ -152,6 +184,15 @@ class ExtractedField(BaseModel):
     verification_status: Literal["pending", "needs_review"] = "pending"
     is_flagged: bool = False
     flag_reason: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_null_or_scalar(cls, value: Any) -> Any:
+        if value is None:
+            return {}
+        if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+            return {"raw_value": value, "reported": True}
+        return value
 
     @field_validator("verification_status", mode="before")
     @classmethod
@@ -252,7 +293,19 @@ def build_extraction_prompt(
         "'reactor_volume', or null if ambiguous.\n"
         "8. Set verification_status to 'pending' or 'needs_review' (NEVER 'approved').\n"
         "9. Output valid JSON matching: {\"is_primary_experimental_study\": bool|null, "
-        "\"paper_notes\": str|null, \"experiments\": [...]} with keys: "
+        "\"paper_notes\": str|null, \"experiments\": [{\"experiment_label\": str|null, "
+        "\"pmax_basis\": \"anode_area\"|\"cathode_area\"|\"reactor_volume\"|null, "
+        "\"pmax_measurement_method\": str|null, \"is_review_paper_warning\": bool, "
+        "\"ambiguities\": [str], \"notes\": str|null, <parameter_name>: {\"raw_value\": "
+        "str|number|null, \"raw_numeric\": number|null, \"raw_unit\": str|null, "
+        "\"harmonized_value\": number|null, \"harmonized_unit\": str|null, "
+        "\"harmonization_justification\": str|null, \"reported\": bool, "
+        "\"extraction_method\": \"reported\"|\"calculated\"|\"figure_digitized\", "
+        "\"page_number\": int|null, \"source_location\": str|null, "
+        "\"table_or_figure_id\": str|null, \"source_text\": str|null, "
+        "\"extraction_confidence\": number|null, "
+        "\"verification_status\": \"pending\"|\"needs_review\"}}]} "
+        "for every parameter key: "
         + ", ".join(MFC_EXTRACTION_FIELDS)
         + "."
     )
@@ -456,6 +509,11 @@ def extract_experiments(
     )
     raw_json_text = _strip_code_fences(active_provider.complete(system_prompt, user_prompt))
     payload = json.loads(raw_json_text)
+    if isinstance(payload, list):
+        if len(payload) == 1 and isinstance(payload[0], dict) and "experiments" in payload[0]:
+            payload = payload[0]
+        else:
+            payload = {"experiments": payload}
     parsed_response = PaperExtractionResponse.model_validate(payload)
 
     records = enforce_extraction_integrity(

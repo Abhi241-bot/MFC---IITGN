@@ -228,12 +228,15 @@ def run_pipeline(
         ):
             doi_key = str(paper["doi"]) if paper.get("doi") else ""
             inst_url = links.get(pid) or (links.get(doi_key) if doi_key else None)
+            raw_meta = json.loads(paper.get("raw_metadata_json") or "{}")
+            extra_oa = [str(u) for u in (raw_meta.get("oa_pdf_candidates") or []) if u]
             dl_res = download_legal_pdf(
                 doi=paper.get("doi"),
                 oa_url=paper.get("oa_pdf_url"),
                 output_dir=safe_pdf_dir,
                 paper_id=pid,
                 institutional_url=inst_url,
+                extra_oa_urls=extra_oa,
                 unpaywall_email=unpaywall_email,
                 config_path=config_path,
                 client=http_client,

@@ -180,7 +180,22 @@ def _parse_openalex_work(work: dict[str, Any]) -> PaperRecord | None:
     oa_info = work.get("open_access") or {}
     is_oa = oa_info.get("is_oa")
     landing_url = primary_loc.get("landing_page_url") or work.get("id")
-    oa_pdf_url = best_oa.get("pdf_url") or oa_info.get("oa_url")
+
+    oa_candidates: list[str] = []
+    for candidate in (
+        best_oa.get("pdf_url"),
+        *(
+            loc.get("pdf_url")
+            for loc in (work.get("locations") or [])
+            if isinstance(loc, dict)
+        ),
+        oa_info.get("oa_url"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            url_s = candidate.strip()
+            if url_s not in oa_candidates:
+                oa_candidates.append(url_s)
+    oa_pdf_url = oa_candidates[0] if oa_candidates else None
 
     return PaperRecord(
         title=title,
@@ -195,7 +210,11 @@ def _parse_openalex_work(work: dict[str, Any]) -> PaperRecord | None:
         is_open_access=bool(is_oa) if is_oa is not None else None,
         publication_type=work.get("type"),
         source_apis=("openalex",),
-        raw_metadata={"openalex_id": work.get("id")},
+        raw_metadata={
+            "openalex_id": work.get("id"),
+            "cited_by_count": work.get("cited_by_count"),
+            "oa_pdf_candidates": oa_candidates,
+        },
     )
 
 
@@ -297,14 +316,29 @@ def fetch_openalex(
     limit: int,
     config: DiscoveryConfig,
     rate_limiter: RateLimiter,
+    *,
+    oa_only: bool = False,
+    sort_by: str | None = None,
 ) -> list[PaperRecord]:
     """Search OpenAlex works for a query."""
     endpoint = config.api_endpoints["openalex"]
+    filters = ["type:article"]
+    if oa_only:
+        filters.append("is_oa:true")
+    search_term = query
+    if "microbial fuel cell" in query.lower():
+        filters.append('title_and_abstract.search:"microbial fuel cell"')
+        remainder = re.sub(r"microbial\s+fuel\s+cells?", "", query, flags=re.IGNORECASE).strip()
+        if remainder:
+            search_term = remainder
+
     params: dict[str, Any] = {
-        "search": query,
+        "search": search_term,
         "per-page": limit,
-        "filter": "type:article",
+        "filter": ",".join(filters),
     }
+    if sort_by:
+        params["sort"] = sort_by
     mailto = os.getenv("OPENALEX_MAILTO")
     if mailto:
         params["mailto"] = mailto
@@ -469,6 +503,8 @@ def discover_papers(
     db_path: Path | None = None,
     max_total_papers: int | None = None,
     client: httpx.Client | None = None,
+    oa_only: bool = False,
+    sort_by: str | None = None,
 ) -> DiscoveryResult:
     """Query configured metadata APIs, deduplicate results, and optionally store in SQLite."""
     config = load_discovery_config(config_path)
@@ -493,7 +529,18 @@ def discover_papers(
             for api_name in selected_apis:
                 fetcher = _API_FETCHERS[api_name]
                 try:
-                    hits = fetcher(active_client, query, fetch_limit, config, rate_limiter)
+                    if api_name == "openalex":
+                        hits = fetch_openalex(
+                            active_client,
+                            query,
+                            fetch_limit,
+                            config,
+                            rate_limiter,
+                            oa_only=oa_only,
+                            sort_by=sort_by,
+                        )
+                    else:
+                        hits = fetcher(active_client, query, fetch_limit, config, rate_limiter)
                     raw_records.extend(hits)
                 except Exception as exc:  # noqa: BLE001 - isolate per-API failure
                     msg = f"{api_name} failed for query {query!r}: {exc}"
@@ -504,6 +551,11 @@ def discover_papers(
             active_client.close()
 
     deduped, duplicates_collapsed = deduplicate_papers(raw_records)
+    if sort_by == "cited_by_count:desc":
+        deduped.sort(
+            key=lambda r: int((r.raw_metadata or {}).get("cited_by_count") or 0),
+            reverse=True,
+        )
     if max_total_papers is not None:
         deduped = deduped[:max_total_papers]
 
@@ -537,6 +589,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Results fetched per query per API.",
     )
     parser.add_argument(
+        "--apis",
+        nargs="+",
+        default=None,
+        help="Optional subset of discovery APIs (e.g. openalex crossref).",
+    )
+    parser.add_argument(
+        "--oa-only",
+        action="store_true",
+        help="Filter OpenAlex results to open-access works (is_oa:true).",
+    )
+    parser.add_argument(
+        "--sort-by",
+        type=str,
+        default=None,
+        help="OpenAlex sort key (e.g. cited_by_count:desc).",
+    )
+    parser.add_argument(
         "--sync-prisma",
         action="store_true",
         help="Update docs/prisma_log.csv with newly discovered candidate records.",
@@ -549,9 +618,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     result = discover_papers(
         limit_per_query=args.per_query,
+        apis=args.apis,
         config_path=args.config,
         db_path=config.sqlite_db,
         max_total_papers=max_total,
+        oa_only=args.oa_only,
+        sort_by=args.sort_by,
     )
     print(
         f"Discovered {result.raw_count} raw records, collapsed {result.duplicates_collapsed} "

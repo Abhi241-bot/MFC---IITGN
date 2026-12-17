@@ -35,8 +35,8 @@ discovery:
   pilot_limit: 5
   per_query_fetch_limit: 10
   request_timeout_s: 30
-  max_retries: 3
-  rate_limit_rps: 1.5
+  max_retries: 4
+  rate_limit_rps: 0.5
 
 retrieval:
   unpaywall_api_url: "https://api.unpaywall.org/v2"
@@ -81,7 +81,7 @@ figures:
 
 extraction:
   llm_provider: litellm
-  llm_model: null
+  llm_model: "gemini/gemini-2.5-flash"
   temperature: 0.0
   max_tokens: 4096
   max_retries: 3

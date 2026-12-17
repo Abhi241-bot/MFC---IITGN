@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -72,7 +73,7 @@ def _sample_parsed_doc() -> dict[str, object]:
 
 def test_litellm_provider_requires_configured_model() -> None:
     """LiteLLMProvider fails clearly when llm_model is null in config."""
-    cfg = load_extraction_config()
+    cfg = replace(load_extraction_config(), llm_model=None)
     assert cfg.require_human_approval is True
     with pytest.raises(ValueError, match="llm_model"):
         LiteLLMProvider(cfg)

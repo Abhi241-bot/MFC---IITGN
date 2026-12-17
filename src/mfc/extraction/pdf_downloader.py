@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import logging
 import os
 import re
@@ -248,6 +249,7 @@ def download_legal_pdf(
     *,
     paper_id: str | None = None,
     institutional_url: str | None = None,
+    extra_oa_urls: Sequence[str] = (),
     unpaywall_email: str | None = None,
     config_path: Path = DEFAULT_CONFIG_PATH,
     client: httpx.Client | None = None,
@@ -273,8 +275,11 @@ def download_legal_pdf(
     candidates: list[tuple[str, str]] = []
     if institutional_url:
         candidates.append(("institutional", institutional_url.strip()))
-    if oa_url:
-        candidates.append(("metadata_oa", oa_url.strip()))
+    for url_item in (oa_url, *extra_oa_urls):
+        if url_item and url_item.strip():
+            cleaned = url_item.strip()
+            if all(existing_url != cleaned for _, existing_url in candidates):
+                candidates.append(("metadata_oa", cleaned))
 
     rate_limiter = RateLimiter(config.rate_limit_rps)
     owns_client = client is None
@@ -370,6 +375,8 @@ def retrieve_pdfs_for_db(
             pid = str(paper["paper_id"])
             doi = paper.get("doi")
             oa_url = paper.get("oa_pdf_url")
+            raw_meta = json.loads(paper.get("raw_metadata_json") or "{}")
+            extra_oa = [str(u) for u in (raw_meta.get("oa_pdf_candidates") or []) if u]
             inst_url = links.get(pid) or (links.get(str(doi)) if doi else None)
 
             res = download_legal_pdf(
@@ -378,6 +385,7 @@ def retrieve_pdfs_for_db(
                 output_dir=target_dir,
                 paper_id=pid,
                 institutional_url=inst_url,
+                extra_oa_urls=extra_oa,
                 unpaywall_email=unpaywall_email,
                 config_path=config_path,
                 client=active_client,

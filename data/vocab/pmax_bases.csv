@@ -1,0 +1,4 @@
+canonical_name,description
+anode_area,Power density normalized to projected or geometric anode surface area (target basis: mW/m2 anode)
+cathode_area,Power density normalized to cathode surface area (mW/m2 cathode)
+reactor_volume,Volumetric power density normalized to total or working reactor volume (W/m3)

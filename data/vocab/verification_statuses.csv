@@ -1,0 +1,5 @@
+canonical_name,description
+approved,Human-verified against source evidence; eligible for model training
+pending,Extracted or digitized; awaiting human verification
+needs_review,Flagged for ambiguity or physical/provenance check
+rejected,Rejected by human reviewer; excluded from training datasets

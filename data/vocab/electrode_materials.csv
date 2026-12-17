@@ -1,0 +1,14 @@
+canonical_name,aliases,electrode_role,notes
+carbon_cloth,plain carbon cloth;carbon cloth,both,Unmodified woven carbon cloth
+carbon_felt,graphite felt;carbon felt,both,3D fibrous carbon or graphite felt
+carbon_brush,graphite fiber brush;carbon brush,anode,High-surface-area brush anode
+carbon_paper,toray carbon paper;carbon paper,both,Thin porous carbon paper
+graphite_plate,graphite plate;graphite sheet;graphite block,both,Planar solid graphite electrode
+graphite_rod,graphite rod;carbon rod,both,Cylindrical solid graphite rod
+graphite_granules,granular graphite;activated carbon granules,anode,Packed-bed granular anode
+activated_carbon,activated carbon;ac air cathode;ac/ptfe,cathode,Activated carbon catalyst/air cathode
+pt_carbon_cloth,pt/c;pt-coated carbon cloth;platinized carbon cloth,cathode,Platinum-catalyzed carbon cloth cathode
+stainless_steel,stainless steel mesh;ss mesh,both,Metallic mesh/current collector electrode
+graphene,rgo;graphene oxide;graphene-modified,both,Graphene or reduced graphene oxide modified electrode
+cnt_modified,mwcnt;swcnt;carbon nanotube,both,Carbon nanotube modified electrode
+other,other;modified carbon;composite,both,Other explicitly described electrode material

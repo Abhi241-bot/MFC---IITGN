@@ -1,0 +1,14 @@
+canonical_name,aliases,cod_conversion_factor_mg_cod_per_mg,notes
+acetate,sodium acetate;acetic acid;ch3coona;ch3cooh,0.78,Stoichiometric COD for anhydrous sodium acetate (CH3COONa) = 0.78 mg COD/mg; acetic acid = 1.067
+glucose,d-glucose;c6h12o6,1.067,Stoichiometric COD for glucose (C6H12O6) = 1.067 mg COD/mg
+lactate,sodium lactate;lactic acid,0.96,Stoichiometric COD for lactic acid = 1.067; sodium lactate ~ 0.96
+sucrose,c12h22o11,1.123,Stoichiometric COD for sucrose = 1.123 mg COD/mg
+glycerol,glycerine,1.217,Stoichiometric COD for glycerol = 1.217 mg COD/mg
+ethanol,c2h5oh,2.087,Stoichiometric COD for ethanol = 2.087 mg COD/mg
+butyrate,sodium butyrate;butyric acid,1.45,Stoichiometric COD depends on salt vs acid form
+propionate,sodium propionate;propionic acid,1.25,Stoichiometric COD depends on salt vs acid form
+domestic_wastewater,municipal wastewater;sewage;primary effluent,,Complex real wastewater; use directly reported COD
+brewery_wastewater,brewery effluent,,Complex real wastewater; use directly reported COD
+industrial_wastewater,food processing wastewater;dairy wastewater;textile wastewater;swine wastewater;leachate,,Complex real wastewater; use directly reported COD
+synthetic_wastewater,artificial wastewater;defined medium,,Report exact carbon source if stated
+other,other;mixed substrate,,Other substrate reported in source

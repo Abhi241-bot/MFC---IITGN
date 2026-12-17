@@ -1,0 +1,8 @@
+canonical_name,aliases,description
+single_chamber,single chamber;single-chamber;air-cathode;air cathode;membraneless single chamber,Single-chamber MFC typically using an air cathode
+dual_chamber,dual chamber;dual-chamber;two-chamber;two chamber;h-type;h type,Two-chamber MFC separated by a proton or cation exchange membrane
+tubular,tubular;upflow tubular;cylindrical,Tubular or cylindrical continuous/fed-batch reactor
+stacked,stacked;series stack;parallel stack,Multi-cell stacked MFC module
+benthic_sediment,benthic;sediment;smfc;plant-mfc,Sediment or plant-microbial fuel cell
+microfluidic,microfluidic;micro-mfc;membraneless microfluidic,Micro-scale laminar-flow MFC
+other,other;hybrid;custom,Other explicitly described reactor geometry

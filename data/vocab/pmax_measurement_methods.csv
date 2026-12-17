@@ -1,0 +1,5 @@
+canonical_name,aliases,description
+polarization_curve,polarization;polarization curve;variable external resistance,Peak of polarization/power density curve recorded by varying external load
+fixed_load_steady_state,steady state;fixed external resistance;constant load,Steady-state power density measured at a single fixed external resistor
+linear_sweep_voltammetry,lsv;potentiodynamic,Peak power determined via linear sweep voltammetry
+other,other;unknown,Other explicitly documented measurement protocol

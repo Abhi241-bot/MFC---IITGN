@@ -127,8 +127,13 @@ def bootstrap_gap_ci(
     g_pids = np.asarray(grouped_paper_ids)
     r_pids = np.asarray(random_paper_ids)
 
-    g_unique = np.unique(g_pids[np.isfinite(g_err)])
-    r_unique = np.unique(r_pids[np.isfinite(r_err)])
+    g_valid = np.isfinite(g_err)
+    r_valid = np.isfinite(r_err)
+    g_err, g_pids = g_err[g_valid], g_pids[g_valid]
+    r_err, r_pids = r_err[r_valid], r_pids[r_valid]
+
+    g_unique = np.unique(g_pids)
+    r_unique = np.unique(r_pids)
     if len(g_unique) == 0 or len(r_unique) == 0:
         return float("nan"), float("nan"), float("nan")
 

@@ -108,10 +108,30 @@ pipeline:
   sync_prisma: true
 
 modeling:
-  target_column: log10_pmax_mw_m2_anode
+  target_column: log10_Pmax_mW_m2_anode
   n_splits: 5
   n_ensemble_seeds: 5
+  bootstrap_resamples: 500
   ocv_range_v: [0.3, 1.2]
+  r_area_plausible_bounds_ohm_m2: [1.0e-5, 100.0]
   loss_weights:
     ocv: 0.3
     r_area: 0.3
+  design_numeric_features:
+    - anode_area_m2
+    - cathode_area_m2
+    - reactor_volume_m3
+    - temperature_c
+    - ph
+    - conductivity_ms_cm
+    - external_resistance_ohm
+    - COD_mg_L
+  design_categorical_features:
+    - reactor_configuration
+    - substrate
+    - anode_material
+    - cathode_material
+    - pmax_measurement_method
+  diagnostic_numeric_features:
+    - ocv_v
+    - log_R_area_ohm_m2

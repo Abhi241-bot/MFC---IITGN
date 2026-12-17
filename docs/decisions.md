@@ -69,3 +69,8 @@
 ## 2026-12-17 — Core Phase 6: Cross-Study Validation Runner
 - **Multi-seed validation (`src/mfc/run_all.py`):** Runs all 8 baselines plus all 4 neural variants (`plain_mlp`, `soft_constraint`, `gray_box`, `gray_box_residual`) across `paper_grouped`, `lab_grouped` (when $\ge n_{\text{splits}}$ complete labs exist), and `random` (comparison-only) splits.
 - **Reproducibility & gap CIs:** Persists `splits/*.csv`, `config_used.yaml`, `summary_metrics.json` (with `git_commit`), `results_table.csv`, `per_paper_errors.csv`, and comparison/gap plots. Fixed `bootstrap_gap_ci()` in `metrics.py` to filter non-finite rows (e.g., partial `physics_only` predictions) prior to paper-cluster resampling.
+
+## 2026-12-17 — Core Phase 7: Explanations, Uncertainty Intervals & Physics Ablations
+- **Held-out explainability (`src/mfc/explain.py`):** Computes `shap.TreeExplainer` values for `random_forest`/`xgboost` and `permutation_importance` across all models strictly on held-out paper-grouped test folds, with cross-fold stability measured via mean/std/CV and pairwise Spearman rank correlations (`compute_importance_stability`).
+- **Uncertainty & coverage:** Evaluates prediction intervals (`mean +/- z * std`) for both `gray_box_ensemble` and `GaussianProcessRegressor` under paper-grouped CV (`evaluate_uncertainty_cv`, `compute_interval_coverage`).
+- **Physics ablations:** `run_physics_ablations()` evaluates `plain_mlp`, `soft_constraint`, `gray_box`, and `gray_box_residual` on identical paper-grouped folds with physical bound and latent OCV/$R_{\text{area}}$ consistency metrics.

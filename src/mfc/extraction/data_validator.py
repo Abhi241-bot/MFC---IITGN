@@ -16,6 +16,7 @@ from mfc.extraction.database import (
     list_digitized_figures,
     list_experiments,
 )
+from mfc.units import normalize_unit_string
 
 DEFAULT_CONFIG_PATH = Path("configs/default.yaml")
 
@@ -33,6 +34,7 @@ _VOLUME_UNITS_TO_M3: dict[str, float] = {
     "m^3": 1.0,
     "l": 1e-3,
     "ml": 1e-6,
+    "ul": 1e-9,
     "cm3": 1e-6,
     "cm^3": 1e-6,
 }
@@ -82,8 +84,15 @@ _VOL_POWER_UNITS_TO_W_M3: dict[str, float] = {
 }
 
 _ALLOWED_UNITS_BY_PARAM: dict[str, frozenset[str]] = {
-    "substrate_concentration": frozenset({"mg/l", "g/l", "mm", "mmol/l", "m", "mol/l", "g/l cod"}),
-    "cod": frozenset({"mg/l", "g/l", "mg cod/l", "g cod/l"}),
+    "substrate_concentration": frozenset(
+        {
+            "mg/l", "g/l", "mm", "mmol/l", "m", "mol/l", "g/l cod",
+            "mg cod/l", "mg-cod/l", "g cod/l", "g-cod/l", "mg o2/l",
+        }
+    ),
+    "cod": frozenset(
+        {"mg/l", "g/l", "mg cod/l", "g cod/l", "mg-cod/l", "g-cod/l", "mg o2/l", "g o2/l"}
+    ),
     "anode_area": frozenset(_AREA_UNITS_TO_M2),
     "cathode_area": frozenset(_AREA_UNITS_TO_M2),
     "reactor_volume": frozenset(_VOLUME_UNITS_TO_M3),
@@ -160,18 +169,8 @@ def load_validation_config(config_path: Path = DEFAULT_CONFIG_PATH) -> Validatio
 
 
 def normalize_unit_token(unit: str | None) -> str:
-    """Normalize common Unicode unit notation for comparison without modifying raw data."""
-    if not unit:
-        return ""
-    u = unit.strip()
-    # Disambiguate mega-ohm (MΩ) from milli-ohm (mΩ) before case-folding collapses them.
-    for mega in ("MΩ", "Mohm", "MOhm", "MOHM"):
-        u = u.replace(mega, "megaohm")
-    u = u.lower()
-    u = u.replace("²", "^2").replace("³", "^3").replace("µ", "u").replace("μ", "u")
-    u = u.replace("ω", "ohm").replace("°", "")
-    u = re.sub(r"\s+", "", u)
-    return u
+    """Normalize unit notation for comparison without modifying raw data (see mfc.units)."""
+    return normalize_unit_string(unit)
 
 
 # Allowed-unit sets are compared against normalized tokens, so normalize them the same way
@@ -190,7 +189,7 @@ def parse_numeric_string(raw: str) -> float | None:
     A decimal comma such as "0,5" is ambiguous and returns None (left for human review)
     instead of being silently read as 5.
     """
-    cleaned = raw.strip()
+    cleaned = raw.strip().replace("\u2212", "-")
     if "," in cleaned:
         if not _THOUSANDS_SEP_RE.match(cleaned):
             return None
@@ -324,6 +323,38 @@ def _check_unit_and_basis(
                 meas,
                 code="unit_consistency",
                 message=f"Missing or unrecognized unit {meas.get('raw_unit')!r} for {param_name}.",
+            )
+
+
+# Fields whose raw value is text by nature; every other extraction field must be one number.
+_TEXT_FIELDS = frozenset(
+    {"substrate", "reactor_configuration", "anode_material", "cathode_material"}
+)
+
+
+def _check_single_number(
+    meas_map: dict[str, dict[str, Any]],
+    issues: list[dict[str, str]],
+) -> None:
+    """Flag reported numeric fields whose raw value is not one plain number.
+
+    Ranges ("54.88 to 70.39"), mean ± SD ("-369±97") and free text cannot be used as a
+    single training value; a reviewer must choose, split, or reject them. Nothing is changed.
+    """
+    for param_name, meas in meas_map.items():
+        if param_name in _TEXT_FIELDS or not meas.get("reported"):
+            continue
+        raw_val = meas.get("raw_value")
+        if raw_val is None or isinstance(raw_val, (int, float)):
+            continue
+        text = str(raw_val).strip()
+        if text and parse_numeric_string(text) is None:
+            _add_issue(
+                issues,
+                meas,
+                code="not_single_number",
+                message=f"Raw value {text!r} for {param_name} is not a single number "
+                "(range, ± or text); a reviewer must choose, split or reject it.",
             )
 
 
@@ -729,6 +760,7 @@ def validate_extracted_records(
         issues: list[dict[str, str]] = list(exp.get("validation_issues") or [])
 
         _check_unit_and_basis(exp, meas_map, issues)
+        _check_single_number(meas_map, issues)
         _check_missing_and_provenance(exp, meas_map, issues)
         _check_ranges_and_physics(exp, meas_map, cfg, issues)
         _check_vip_consistency(exp, meas_map, cfg, issues)

@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -19,6 +18,7 @@ from mfc.schema import (
     validate_dataframe,
     validate_dataset,
 )
+from mfc.units import normalize_unit_string
 
 DEFAULT_DATASET_OUT = Path("data/interim/dataset_v1.parquet")
 DEFAULT_DICTIONARY_OUT = Path("data/interim/data_dictionary.csv")
@@ -38,6 +38,7 @@ _VOLUME_TO_M3: dict[str, float] = {
     "m^3": 1.0,
     "l": 1e-3,
     "ml": 1e-6,
+    "ul": 1e-9,
     "cm3": 1e-6,
     "cm^3": 1e-6,
 }
@@ -86,12 +87,23 @@ _VOL_POWER_TO_W_M3: dict[str, float] = {
 _MASS_CONC_TO_MG_L: dict[str, float] = {
     "mg/l": 1.0,
     "mgcod/l": 1.0,
+    "mg-cod/l": 1.0,
+    "mgo2/l": 1.0,
     "g/l": 1000.0,
     "gcod/l": 1000.0,
+    "g-cod/l": 1000.0,
+    "go2/l": 1000.0,
 }
 
 # Units that already express oxygen demand (COD); never stoichiometrically re-converted.
-_COD_CONC_TO_MG_L: dict[str, float] = {"mgcod/l": 1.0, "gcod/l": 1000.0}
+_COD_CONC_TO_MG_L: dict[str, float] = {
+    "mgcod/l": 1.0,
+    "mg-cod/l": 1.0,
+    "mgo2/l": 1.0,
+    "gcod/l": 1000.0,
+    "g-cod/l": 1000.0,
+    "go2/l": 1000.0,
+}
 # Plain substrate mass concentrations eligible for stoichiometric COD conversion.
 _SUBSTRATE_MASS_CONC_TO_MG_L: dict[str, float] = {"mg/l": 1.0, "g/l": 1000.0}
 
@@ -127,18 +139,10 @@ COLUMN_DESCRIPTIONS: dict[str, tuple[str, str]] = {
 
 
 def normalize_unit(unit: Any) -> str:
-    """Normalize unit string for lookup without altering raw columns."""
-    if unit is None or pd.isna(unit):
+    """Normalize unit string for lookup without altering raw columns (see mfc.units)."""
+    if unit is not None and not isinstance(unit, str) and pd.isna(unit):
         return ""
-    u = str(unit).strip()
-    # Disambiguate mega-ohm (MΩ) from milli-ohm (mΩ) before case-folding collapses them.
-    for mega in ("MΩ", "Mohm", "MOhm", "MOHM"):
-        u = u.replace(mega, "megaohm")
-    u = u.lower()
-    u = u.replace("²", "^2").replace("³", "^3").replace("µ", "u").replace("μ", "u")
-    u = u.replace("ω", "ohm").replace("°", "")
-    u = re.sub(r"\s+", "", u)
-    return u
+    return normalize_unit_string(unit)
 
 
 def load_substrate_cod_factors(vocab_dir: Path = DEFAULT_VOCAB_DIR) -> dict[str, float]:

@@ -15,6 +15,8 @@ import pandas as pd
 import pandera.pandas as pa
 import yaml
 
+from mfc.units import normalize_unit_string
+
 DEFAULT_CONFIG_PATH = Path("configs/default.yaml")
 DEFAULT_VOCAB_DIR = Path("data/vocab")
 
@@ -398,16 +400,10 @@ _FIXED_UNIT_OFFSETS: dict[str, dict[str, float]] = {"temperature": {"k": -273.15
 
 
 def _normalize_unit_token(unit: Any) -> str:
-    """Normalize a unit string for lookup (mega-prefix ohm is disambiguated before lowering)."""
-    if unit is None or (not isinstance(unit, str) and pd.isna(unit)):
+    """Normalize a unit string for lookup (see mfc.units)."""
+    if unit is not None and not isinstance(unit, str) and pd.isna(unit):
         return ""
-    u = str(unit).strip()
-    for mega in ("MΩ", "Mohm", "MOhm", "MOHM"):
-        u = u.replace(mega, "megaohm")
-    u = u.lower()
-    u = u.replace("²", "^2").replace("³", "^3").replace("µ", "u").replace("μ", "u")
-    u = u.replace("ω", "ohm").replace("°", "")
-    return "".join(u.split())
+    return normalize_unit_string(unit)
 
 
 def _convert_fixed_unit(param: str, value: float, unit: Any) -> float | None:

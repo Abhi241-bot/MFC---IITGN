@@ -38,6 +38,7 @@ VERIFIED_EXPORT_COLUMNS = [
     "title",
     "publication_year",
     "journal",
+    "lab_group",
     "experiment_label",
     "reactor_configuration",
     "substrate",
@@ -52,6 +53,7 @@ VERIFIED_EXPORT_COLUMNS = [
     "raw_unit",
     "harmonized_value",
     "harmonized_unit",
+    "harmonization_justification",
     "reported",
     "extraction_method",
     "figure_digitized_flag",
@@ -88,6 +90,7 @@ CREATE TABLE IF NOT EXISTS papers (
     pdf_local_path TEXT,
     pdf_source_url TEXT,
     raw_metadata_json TEXT,
+    lab_group TEXT,
     discovered_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -128,6 +131,7 @@ CREATE TABLE IF NOT EXISTS measurements (
     raw_unit TEXT,
     harmonized_value REAL,
     harmonized_unit TEXT,
+    harmonization_justification TEXT,
     reported INTEGER NOT NULL DEFAULT 1 CHECK (reported IN (0, 1)),
     extraction_method TEXT NOT NULL
         CHECK (extraction_method IN ('reported', 'calculated', 'figure_digitized')),
@@ -284,6 +288,62 @@ def initialize_database(db_path: Path) -> None:
     """Initialize SQLite tables for papers, experiments, measurements, provenance, and reviews."""
     with connect_db(db_path) as conn:
         conn.executescript(_SCHEMA_SQL)
+        _migrate_add_columns(conn)
+
+
+# Columns added after the first schema version. Existing databases get them via ALTER TABLE
+# (additive only: no existing data is changed).
+_ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("papers", "lab_group", "TEXT"),
+    ("measurements", "harmonization_justification", "TEXT"),
+)
+
+
+def _migrate_add_columns(conn: sqlite3.Connection) -> None:
+    """Add any missing later-version columns to an existing database."""
+    for table, column, col_type in _ADDED_COLUMNS:
+        existing = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
+
+
+def set_paper_lab_group(
+    db_path: Path,
+    paper_id: str,
+    lab_group: str | None,
+    *,
+    reviewer: str,
+    comment: str | None = None,
+) -> None:
+    """Record a human-assigned `lab_group` (corresponding author + institution) for a paper.
+
+    Lab groups are never inferred automatically; they are entered by a reviewer and every
+    change is logged in `verification_records`.
+    """
+    value = (lab_group or "").strip() or None
+    now = utc_now_iso()
+    initialize_database(db_path)
+    with connect_db(db_path) as conn:
+        row = conn.execute(
+            "SELECT lab_group FROM papers WHERE paper_id = ?", (paper_id,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"Unknown paper_id: {paper_id}")
+        conn.execute(
+            "UPDATE papers SET lab_group = ?, updated_at = ? WHERE paper_id = ?",
+            (value, now, paper_id),
+        )
+        _log_verification(
+            conn,
+            target_type="paper",
+            target_id=paper_id,
+            reviewer=reviewer,
+            decision="edited",
+            previous_value=json.dumps({"lab_group": row["lab_group"]}, ensure_ascii=False),
+            new_value=json.dumps({"lab_group": value}, ensure_ascii=False),
+            comment=comment,
+            reviewed_at=now,
+        )
 
 
 def _merge_json_list(existing_json: str | None, incoming: Sequence[str]) -> str:
@@ -599,6 +659,7 @@ def export_verified_observations(
         p.title,
         p.publication_year,
         p.journal,
+        p.lab_group,
         e.experiment_label,
         e.reactor_configuration,
         e.substrate,
@@ -613,6 +674,7 @@ def export_verified_observations(
         m.raw_unit,
         m.harmonized_value,
         m.harmonized_unit,
+        m.harmonization_justification,
         m.reported,
         m.extraction_method,
         m.figure_digitized_flag,
@@ -630,7 +692,7 @@ def export_verified_observations(
     LEFT JOIN extraction_provenance AS ep ON ep.measurement_id = m.measurement_id
     WHERE e.verification_status = 'approved'
       AND m.verification_status = 'approved'
-      AND p.screening_status NOT IN ('excluded', 'duplicate')
+      AND p.screening_status = 'included'
       AND (p.publication_type IS NULL OR LOWER(p.publication_type) NOT LIKE '%review%')
     ORDER BY e.paper_id, e.experiment_id, m.parameter_name
     """
@@ -747,12 +809,18 @@ def save_extracted_experiments(
     experiments: Sequence[dict[str, Any]],
     extractor: str,
 ) -> dict[str, int]:
-    """Persist extracted experiment records, measurements, and provenance (never auto-approved)."""
+    """Persist extracted experiment records, measurements, and provenance (never auto-approved).
+
+    Records a human has already acted on (any entry in `verification_records`: approval,
+    rejection, flag, or edit) are never overwritten by re-extraction; they are counted in
+    `skipped_human_reviewed` instead.
+    """
     initialize_database(db_path)
     now = utc_now_iso()
     exp_count = 0
     meas_count = 0
     prov_count = 0
+    skipped = 0
 
     with connect_db(db_path) as conn:
         paper_row = conn.execute(
@@ -760,6 +828,14 @@ def save_extracted_experiments(
         ).fetchone()
         if paper_row is None:
             raise KeyError(f"Unknown paper_id: {paper_id}")
+
+        reviewed_ids = {
+            r[0]
+            for r in conn.execute(
+                "SELECT DISTINCT target_id FROM verification_records "
+                "WHERE target_type IN ('experiment', 'measurement')"
+            )
+        }
 
         for idx, exp in enumerate(experiments, start=1):
             exp_id = str(exp.get("experiment_id") or f"{paper_id}::exp_{idx}")
@@ -774,136 +850,192 @@ def save_extracted_experiments(
             if pmax_basis not in {"anode_area", "cathode_area", "reactor_volume"}:
                 pmax_basis = None
 
-            conn.execute(
-                """
-                INSERT INTO experiments (
-                    experiment_id, paper_id, experiment_label, reactor_configuration,
-                    substrate, anode_material, cathode_material, pmax_basis,
-                    pmax_measurement_method, verification_status, notes,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(experiment_id) DO UPDATE SET
-                    experiment_label = excluded.experiment_label,
-                    reactor_configuration = excluded.reactor_configuration,
-                    substrate = excluded.substrate,
-                    anode_material = excluded.anode_material,
-                    cathode_material = excluded.cathode_material,
-                    pmax_basis = excluded.pmax_basis,
-                    pmax_measurement_method = excluded.pmax_measurement_method,
-                    verification_status = excluded.verification_status,
-                    notes = excluded.notes,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    exp_id,
-                    paper_id,
-                    exp.get("experiment_label"),
-                    exp.get("reactor_configuration"),
-                    exp.get("substrate"),
-                    exp.get("anode_material"),
-                    exp.get("cathode_material"),
-                    pmax_basis,
-                    exp.get("pmax_measurement_method"),
-                    exp_status,
-                    exp.get("notes"),
-                    now,
-                    now,
-                ),
-            )
-            exp_count += 1
+            if exp_id in reviewed_ids:
+                skipped += 1
+            else:
+                _upsert_experiment_row(
+                    conn, exp_id, paper_id, exp, pmax_basis, exp_status, now
+                )
+                exp_count += 1
 
             for param_name, field_data in (exp.get("measurements") or {}).items():
                 meas_id = f"{exp_id}::{param_name}"
-                method = str(field_data.get("extraction_method") or "reported")
-                if method not in ALLOWED_EXTRACTION_METHODS:
-                    method = "reported"
-                m_status = str(field_data.get("verification_status") or "pending")
-                if m_status == "approved":
-                    m_status = "pending"
-                if m_status not in ALLOWED_VERIFICATION_STATUSES:
-                    m_status = "needs_review"
-
-                reported = int(bool(field_data.get("reported", False)))
-                fig_flag = int(method == "figure_digitized")
-                is_flagged = int(bool(field_data.get("is_flagged", False)))
-                raw_val = field_data.get("raw_value")
-                raw_val_str = None if raw_val is None else str(raw_val)
-
-                conn.execute(
-                    """
-                    INSERT INTO measurements (
-                        measurement_id, experiment_id, paper_id, parameter_name,
-                        raw_value, raw_numeric, raw_unit, harmonized_value, harmonized_unit,
-                        reported, extraction_method, figure_digitized_flag,
-                        is_flagged, flag_reason, verification_status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(measurement_id) DO UPDATE SET
-                        raw_value = excluded.raw_value,
-                        raw_numeric = excluded.raw_numeric,
-                        raw_unit = excluded.raw_unit,
-                        harmonized_value = excluded.harmonized_value,
-                        harmonized_unit = excluded.harmonized_unit,
-                        reported = excluded.reported,
-                        extraction_method = excluded.extraction_method,
-                        figure_digitized_flag = excluded.figure_digitized_flag,
-                        is_flagged = excluded.is_flagged,
-                        flag_reason = excluded.flag_reason,
-                        verification_status = excluded.verification_status
-                    """,
-                    (
-                        meas_id,
-                        exp_id,
-                        paper_id,
-                        param_name,
-                        raw_val_str,
-                        field_data.get("raw_numeric"),
-                        field_data.get("raw_unit"),
-                        field_data.get("harmonized_value"),
-                        field_data.get("harmonized_unit"),
-                        reported,
-                        method,
-                        fig_flag,
-                        is_flagged,
-                        field_data.get("flag_reason"),
-                        m_status,
-                    ),
+                if meas_id in reviewed_ids:
+                    skipped += 1
+                    continue
+                meas_count += _upsert_measurement_row(
+                    conn, meas_id, exp_id, paper_id, param_name, field_data
                 )
-                meas_count += 1
-
-                prov_id = f"{meas_id}::prov"
-                conn.execute(
-                    """
-                    INSERT INTO extraction_provenance (
-                        provenance_id, measurement_id, paper_id, doi, page_number,
-                        source_location, table_or_figure_id, source_text,
-                        extractor, extraction_confidence, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(provenance_id) DO UPDATE SET
-                        doi = excluded.doi,
-                        page_number = excluded.page_number,
-                        source_location = excluded.source_location,
-                        table_or_figure_id = excluded.table_or_figure_id,
-                        source_text = excluded.source_text,
-                        extractor = excluded.extractor,
-                        extraction_confidence = excluded.extraction_confidence
-                    """,
-                    (
-                        prov_id,
-                        meas_id,
-                        paper_id,
-                        doi,
-                        field_data.get("page_number"),
-                        field_data.get("source_location"),
-                        field_data.get("table_or_figure_id"),
-                        field_data.get("source_text"),
-                        extractor,
-                        field_data.get("extraction_confidence"),
-                        now,
-                    ),
+                prov_count += _upsert_provenance_row(
+                    conn, meas_id, paper_id, doi, field_data, extractor, now
                 )
-                prov_count += 1
 
-    return {"experiments": exp_count, "measurements": meas_count, "provenance": prov_count}
+    return {
+        "experiments": exp_count,
+        "measurements": meas_count,
+        "provenance": prov_count,
+        "skipped_human_reviewed": skipped,
+    }
+
+
+def _upsert_experiment_row(
+    conn: sqlite3.Connection,
+    exp_id: str,
+    paper_id: str,
+    exp: dict[str, Any],
+    pmax_basis: str | None,
+    exp_status: str,
+    now: str,
+) -> None:
+    """Insert or update one experiment row from extraction output."""
+    conn.execute(
+        """
+        INSERT INTO experiments (
+            experiment_id, paper_id, experiment_label, reactor_configuration,
+            substrate, anode_material, cathode_material, pmax_basis,
+            pmax_measurement_method, verification_status, notes,
+            created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(experiment_id) DO UPDATE SET
+            experiment_label = excluded.experiment_label,
+            reactor_configuration = excluded.reactor_configuration,
+            substrate = excluded.substrate,
+            anode_material = excluded.anode_material,
+            cathode_material = excluded.cathode_material,
+            pmax_basis = excluded.pmax_basis,
+            pmax_measurement_method = excluded.pmax_measurement_method,
+            verification_status = excluded.verification_status,
+            notes = excluded.notes,
+            updated_at = excluded.updated_at
+        """,
+        (
+            exp_id,
+            paper_id,
+            exp.get("experiment_label"),
+            exp.get("reactor_configuration"),
+            exp.get("substrate"),
+            exp.get("anode_material"),
+            exp.get("cathode_material"),
+            pmax_basis,
+            exp.get("pmax_measurement_method"),
+            exp_status,
+            exp.get("notes"),
+            now,
+            now,
+        ),
+    )
+
+
+def _upsert_measurement_row(
+    conn: sqlite3.Connection,
+    meas_id: str,
+    exp_id: str,
+    paper_id: str,
+    param_name: str,
+    field_data: dict[str, Any],
+) -> int:
+    """Insert or update one measurement row (never approved by extraction). Returns 1."""
+    method = str(field_data.get("extraction_method") or "reported")
+    if method not in ALLOWED_EXTRACTION_METHODS:
+        method = "reported"
+    m_status = str(field_data.get("verification_status") or "pending")
+    if m_status == "approved":
+        m_status = "pending"
+    if m_status not in ALLOWED_VERIFICATION_STATUSES:
+        m_status = "needs_review"
+
+    reported = int(bool(field_data.get("reported", False)))
+    fig_flag = int(method == "figure_digitized")
+    is_flagged = int(bool(field_data.get("is_flagged", False)))
+    raw_val = field_data.get("raw_value")
+    raw_val_str = None if raw_val is None else str(raw_val)
+
+    conn.execute(
+        """
+        INSERT INTO measurements (
+            measurement_id, experiment_id, paper_id, parameter_name,
+            raw_value, raw_numeric, raw_unit, harmonized_value, harmonized_unit,
+            reported, extraction_method, figure_digitized_flag,
+            is_flagged, flag_reason, verification_status, harmonization_justification
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(measurement_id) DO UPDATE SET
+            raw_value = excluded.raw_value,
+            raw_numeric = excluded.raw_numeric,
+            raw_unit = excluded.raw_unit,
+            harmonized_value = excluded.harmonized_value,
+            harmonized_unit = excluded.harmonized_unit,
+            reported = excluded.reported,
+            extraction_method = excluded.extraction_method,
+            figure_digitized_flag = excluded.figure_digitized_flag,
+            is_flagged = excluded.is_flagged,
+            flag_reason = excluded.flag_reason,
+            verification_status = excluded.verification_status,
+            harmonization_justification = excluded.harmonization_justification
+        """,
+        (
+            meas_id,
+            exp_id,
+            paper_id,
+            param_name,
+            raw_val_str,
+            field_data.get("raw_numeric"),
+            field_data.get("raw_unit"),
+            field_data.get("harmonized_value"),
+            field_data.get("harmonized_unit"),
+            reported,
+            method,
+            fig_flag,
+            is_flagged,
+            field_data.get("flag_reason"),
+            m_status,
+            field_data.get("harmonization_justification"),
+        ),
+    )
+    return 1
+
+
+def _upsert_provenance_row(
+    conn: sqlite3.Connection,
+    meas_id: str,
+    paper_id: str,
+    doi: str | None,
+    field_data: dict[str, Any],
+    extractor: str,
+    now: str,
+) -> int:
+    """Insert or update the provenance row for one measurement. Returns 1."""
+    prov_id = f"{meas_id}::prov"
+    conn.execute(
+        """
+        INSERT INTO extraction_provenance (
+            provenance_id, measurement_id, paper_id, doi, page_number,
+            source_location, table_or_figure_id, source_text,
+            extractor, extraction_confidence, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(provenance_id) DO UPDATE SET
+            doi = excluded.doi,
+            page_number = excluded.page_number,
+            source_location = excluded.source_location,
+            table_or_figure_id = excluded.table_or_figure_id,
+            source_text = excluded.source_text,
+            extractor = excluded.extractor,
+            extraction_confidence = excluded.extraction_confidence
+        """,
+        (
+            prov_id,
+            meas_id,
+            paper_id,
+            doi,
+            field_data.get("page_number"),
+            field_data.get("source_location"),
+            field_data.get("table_or_figure_id"),
+            field_data.get("source_text"),
+            extractor,
+            field_data.get("extraction_confidence"),
+            now,
+        ),
+    )
+    return 1
 
 
 def list_experiments(
@@ -1162,6 +1294,7 @@ def edit_measurement_value(
 ) -> None:
     """Edit a measurement with full before/after audit logging; requires explicit re-approval."""
     now = utc_now_iso()
+    initialize_database(db_path)
     with connect_db(db_path) as conn:
         row = conn.execute(
             "SELECT * FROM measurements WHERE measurement_id = ?", (measurement_id,)
@@ -1188,7 +1321,21 @@ def edit_measurement_value(
         new_raw_unit = row["raw_unit"] if raw_unit is _UNSET else raw_unit
         new_harm_val = row["harmonized_value"] if harmonized_value is _UNSET else harmonized_value
         new_harm_unit = row["harmonized_unit"] if harmonized_unit is _UNSET else harmonized_unit
+        new_justification = row["harmonization_justification"]
         new_reported = row["reported"] if reported is _UNSET else int(bool(reported))
+
+        # A raw edit invalidates any earlier harmonized value (it was derived from the old raw
+        # value). Clear it unless the reviewer explicitly supplies a new one in this edit.
+        raw_changed = (
+            new_raw_val != row["raw_value"]
+            or new_raw_num != row["raw_numeric"]
+            or new_raw_unit != row["raw_unit"]
+        )
+        if raw_changed and harmonized_value is _UNSET:
+            new_harm_val = None
+            new_justification = None
+            if harmonized_unit is _UNSET:
+                new_harm_unit = None
 
         conn.execute(
             """
@@ -1198,6 +1345,7 @@ def edit_measurement_value(
                 raw_unit = ?,
                 harmonized_value = ?,
                 harmonized_unit = ?,
+                harmonization_justification = ?,
                 reported = ?,
                 verification_status = 'pending'
             WHERE measurement_id = ?
@@ -1208,6 +1356,7 @@ def edit_measurement_value(
                 new_raw_unit,
                 new_harm_val,
                 new_harm_unit,
+                new_justification,
                 new_reported,
                 measurement_id,
             ),

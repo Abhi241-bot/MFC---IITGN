@@ -469,6 +469,14 @@ def _is_param_reported(by_param: dict[str, pd.Series], param: str) -> bool:
     return bool(r is not None and bool(r.get("reported", False)))
 
 
+def _clean_lab_group(value: Any) -> str | None:
+    """Return the human-assigned lab_group as a stripped string, or None when unassigned."""
+    if value is None or (not isinstance(value, str) and pd.isna(value)):
+        return None
+    text = str(value).strip()
+    return text or None
+
+
 def pivot_verified_long_to_wide(
     df_long: pd.DataFrame,
     *,
@@ -515,7 +523,7 @@ def pivot_verified_long_to_wide(
                 "experiment_id": str(exp_id),
                 "paper_id": str(first["paper_id"]),
                 "doi": None if pd.isna(first.get("doi")) else str(first["doi"]),
-                "lab_group": None,
+                "lab_group": _clean_lab_group(first.get("lab_group")),
                 "extractor": extractors[0] if extractors else "verified_export",
                 "verification_status": str(
                     first.get("experiment_verification_status") or "pending"

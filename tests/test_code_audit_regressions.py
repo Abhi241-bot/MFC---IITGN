@@ -135,6 +135,8 @@ def test_export_excludes_duplicate_and_review_papers(tmp_path: Path) -> None:
     for doi in ("10.1/primary", "10.1/dup", "10.1/review"):
         _approved_experiment(db_path, f"doi:{doi}", doi)
     update_paper_screening(db_path, "doi:10.1/dup", "duplicate", reviewer="tester")
+    for pid in ("doi:10.1/primary", "doi:10.1/review"):
+        update_paper_screening(db_path, pid, "included", reviewer="tester")
 
     df = export_verified_observations(db_path)
     assert set(df["paper_id"]) == {"doi:10.1/primary"}
@@ -219,6 +221,7 @@ def test_experiment_metadata_edit_requires_reapproval(tmp_path: Path) -> None:
     db_path = tmp_path / "mfc.sqlite"
     upsert_papers(db_path, [PaperRecord(title="Edit test", doi="10.1/edit")])
     _approved_experiment(db_path, "doi:10.1/edit", "10.1/edit")
+    update_paper_screening(db_path, "doi:10.1/edit", "included", reviewer="tester")
     assert len(export_verified_observations(db_path)) == 1
 
     edit_experiment_metadata(

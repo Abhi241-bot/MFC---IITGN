@@ -266,6 +266,31 @@ def predict_physics_bundle(
     return {k: v.detach().cpu().numpy() for k, v in out.items()}
 
 
+def grouped_early_stopping_split(
+    df: pd.DataFrame, cfg: TrainingConfig, *, seed: int
+) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """Split df by `paper_id` into (fit, early-stopping) parts; no paper is in both.
+
+    Returns `(df, None)` when fewer than two papers are available (no early stopping).
+    """
+    unique_papers = df["paper_id"].nunique()
+    if unique_papers < 2:
+        return df, None
+    y = df[cfg.target_column].to_numpy(dtype=float)
+    groups = df["paper_id"].to_numpy()
+    fit_idx, es_idx = next(
+        grouped_splits(
+            df,
+            y,
+            groups,
+            n_splits=min(cfg.early_stopping_n_splits, unique_papers),
+            seed=seed,
+        )
+    )
+    assert_no_leak(fit_idx, es_idx, groups)
+    return df.iloc[fit_idx], df.iloc[es_idx]
+
+
 def tune_physics_hyperparams(
     train_df: pd.DataFrame,
     *,
@@ -274,7 +299,11 @@ def tune_physics_hyperparams(
     include_diagnostic: bool = False,
     config_path: Path = DEFAULT_CONFIG_PATH,
 ) -> dict[str, Any]:
-    """Tune hyperparameters strictly on grouped inner CV inside train_df."""
+    """Tune hyperparameters strictly on grouped inner CV inside train_df.
+
+    In each inner fold, early stopping uses a separate paper-grouped split of the inner
+    training part, so the inner validation fold is used only to score candidates.
+    """
     cfg = load_training_config(config_path)
     unique_papers = train_df["paper_id"].nunique()
     n_inner = min(cfg.inner_n_splits, unique_papers)
@@ -305,9 +334,13 @@ def tune_physics_hyperparams(
         fold_rmses = []
         for in_tr, in_va in inner_splits:
             assert_no_leak(in_tr, in_va, groups)
+            inner_train = train_df.iloc[in_tr]
+            fit_df, es_df = grouped_early_stopping_split(inner_train, cfg, seed=seed)
+            if es_df is not None:
+                assert not set(es_df["paper_id"]) & set(train_df.iloc[in_va]["paper_id"])
             bundle = fit_single_physics_model(
-                train_df.iloc[in_tr],
-                train_df.iloc[in_va],
+                fit_df,
+                es_df,
                 variant=variant,
                 seed=seed,
                 include_diagnostic=include_diagnostic,
@@ -350,25 +383,7 @@ def train_ensemble_on_fold(
         )
 
     # Grouped inner validation split for early stopping (never touch test_df!)
-    unique_papers = train_df["paper_id"].nunique()
-    if unique_papers >= 2:
-        y_tr = train_df[cfg.target_column].to_numpy(dtype=float)
-        groups = train_df["paper_id"].to_numpy()
-        in_tr_idx, in_va_idx = next(
-            grouped_splits(
-                train_df,
-                y_tr,
-                groups,
-                n_splits=min(cfg.early_stopping_n_splits, unique_papers),
-                seed=base_seed,
-            )
-        )
-        assert_no_leak(in_tr_idx, in_va_idx, groups)
-        fit_df = train_df.iloc[in_tr_idx]
-        val_df = train_df.iloc[in_va_idx]
-    else:
-        fit_df = train_df
-        val_df = None
+    fit_df, val_df = grouped_early_stopping_split(train_df, cfg, seed=base_seed)
 
     member_preds: list[np.ndarray] = []
     member_ocv: list[np.ndarray] = []

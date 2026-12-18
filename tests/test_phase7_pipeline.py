@@ -15,6 +15,7 @@ from mfc.extraction.database import (
     list_experiments,
     review_experiment,
     review_measurement,
+    update_paper_screening,
 )
 from mfc.extraction.pipeline import run_pipeline
 
@@ -269,6 +270,9 @@ def test_end_to_end_pipeline_checkpoint_resume_incremental_and_export(tmp_path: 
         exps_p1 = list_experiments(db_path, paper_id="doi:10.1000/pipe.1")
         exp1_id = exps_p1[0]["experiment_id"]
         review_experiment(db_path, exp1_id, "approved", reviewer="researcher")
+        update_paper_screening(
+            db_path, "doi:10.1000/pipe.1", "included", reviewer="researcher"
+        )
         for m in exps_p1[0]["measurements"]:
             if m["reported"]:
                 review_measurement(

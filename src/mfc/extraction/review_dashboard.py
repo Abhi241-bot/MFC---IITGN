@@ -26,6 +26,7 @@ from mfc.extraction.database import (
     list_verification_records,
     review_experiment,
     review_measurement,
+    set_paper_lab_group,
     update_paper_screening,
 )
 
@@ -94,7 +95,8 @@ def _render_overview_sidebar(db_path: Path, paths: dict[str, Path]) -> str:
     st.sidebar.divider()
     st.sidebar.subheader("Verified Dataset Export")
     st.sidebar.caption(
-        "Only records with approved experiments and approved measurements enter final exports."
+        "Only approved experiments and measurements from papers screened as 'included' "
+        "enter final exports."
     )
     if st.sidebar.button("Export Approved Observations (CSV & Parquet)"):
         df = export_verified_observations(
@@ -141,6 +143,7 @@ def _render_papers_tab(db_path: Path, reviewer: str) -> None:
                 "open_access": p["is_open_access"],
                 "sources": ", ".join(p["source_apis"]),
                 "screening_status": p["screening_status"],
+                "lab_group": p.get("lab_group"),
                 "pdf_status": p["pdf_status"],
             }
             for p in filtered
@@ -193,6 +196,24 @@ def _render_papers_tab(db_path: Path, reviewer: str) -> None:
                 comment=comment.strip() or None,
             )
             st.success(f"Updated {selected_id} -> {new_status}")
+            st.rerun()
+
+        st.markdown(
+            "**Lab group** (corresponding author surname + institution, e.g. "
+            "`Logan-PennState`). Enter by hand from the paper; used for lab-grouped CV. "
+            "Use the same key for every paper from the same lab."
+        )
+        l1, l2 = st.columns([2, 1])
+        lab_value = l1.text_input(
+            "lab_group",
+            value=selected.get("lab_group") or "",
+            key=f"lab_{selected_id}",
+        )
+        if l2.button("Save Lab Group", key=f"save_lab_{selected_id}"):
+            set_paper_lab_group(
+                db_path, selected_id, lab_value, reviewer=reviewer
+            )
+            st.success(f"lab_group for {selected_id} -> {lab_value.strip() or 'unset'}")
             st.rerun()
 
 

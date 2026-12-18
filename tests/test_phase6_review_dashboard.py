@@ -20,6 +20,7 @@ from mfc.extraction.database import (
     review_experiment,
     review_measurement,
     save_extracted_experiments,
+    update_paper_screening,
     upsert_papers,
 )
 from mfc.extraction.review_dashboard import build_evidence_dataframe, load_dashboard_paths
@@ -131,6 +132,7 @@ def test_edit_review_and_verified_only_export(tmp_path: Path) -> None:
     review_measurement(db_path, pmax_mid, "approved", reviewer="alice", clear_flag=True)
     review_measurement(db_path, ocv_mid, "rejected", reviewer="alice", comment="Estimated value")
 
+    update_paper_screening(db_path, paper_id, "included", reviewer="alice")
     csv_out = tmp_path / "verified.csv"
     pq_out = tmp_path / "verified.parquet"
     df = export_verified_observations(db_path, csv_path=csv_out, parquet_path=pq_out)

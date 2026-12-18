@@ -18,7 +18,8 @@ Every extracted field must store:
 - `extraction_method` (`reported`, `calculated`, or `figure_digitized`), `figure_digitized_flag`
 - `extraction_confidence` (metadata only), `verification_status` (`pending`, `approved`, `rejected`, `needs_review`)
 - **Human-only training gate:** Only rows with `verification_status == 'approved'` may enter modeling datasets.
-- **`lab_group` rule:** Defined from `(corresponding_author_surname, institution)` when stated; used for lab-grouped cross-validation.
+- **`lab_group` rule:** Defined from `(corresponding_author_surname, institution)` when stated; used for lab-grouped cross-validation. Entered by a human reviewer per paper in the review dashboard (`set_paper_lab_group`, logged in `verification_records`); never inferred automatically. Papers from the same lab must share the same key.
+- **Export gate:** Only approved experiments/measurements from papers with `screening_status == 'included'` enter `data/processed/verified_observations.*`.
 
 ## 4. Normalization Rules
 - Never mix anode-area (`mW/m² anode`), cathode-area (`mW/m² cathode`), and volumetric (`W/m³`) power densities.

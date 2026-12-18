@@ -175,6 +175,10 @@ def test_upsert_never_auto_includes_and_verified_export_filters(tmp_path: Path) 
             (paper_id,),
         )
 
+    # Approved rows of a paper not yet screened in as 'included' never reach the export.
+    assert export_verified_observations(db_path).empty
+    update_paper_screening(db_path, paper_id, "included", reviewer="tester")
+
     csv_out = tmp_path / "verified.csv"
     parquet_out = tmp_path / "verified.parquet"
     df = export_verified_observations(db_path, csv_path=csv_out, parquet_path=parquet_out)

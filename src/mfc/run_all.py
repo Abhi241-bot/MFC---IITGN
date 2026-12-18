@@ -22,6 +22,7 @@ from mfc.metrics import (
     per_paper_error_summary,
 )
 from mfc.physics_model import ModelVariant
+from mfc.schema import assert_training_rows_approved
 from mfc.splits import (
     assert_no_leak,
     lab_grouped_splits,
@@ -462,6 +463,7 @@ def run_cross_study_validation(
         raise KeyError(f"Target column '{target_col}' not found in dataset.")
     if "paper_id" not in raw_df.columns:
         raise KeyError("Dataset must contain 'paper_id'.")
+    assert_training_rows_approved(raw_df)
 
     work_df = raw_df[raw_df[target_col].notna()].reset_index(drop=True)
     if work_df.empty:

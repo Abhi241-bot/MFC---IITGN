@@ -312,9 +312,23 @@ def upsert_papers(db_path: Path, papers: Sequence[PaperRecord]) -> dict[str, int
                     "SELECT * FROM papers WHERE doi = ?", (norm_doi,)
                 ).fetchone()
             if existing is None:
-                existing = conn.execute(
+                # Title fallback must never merge two distinct DOIs or two different
+                # publication years (e.g. conference vs journal version).
+                for cand in conn.execute(
                     "SELECT * FROM papers WHERE normalized_title = ?", (norm_title,)
-                ).fetchone()
+                ).fetchall():
+                    cand_doi = cand["doi"]
+                    cand_year = cand["publication_year"]
+                    if norm_doi and cand_doi and norm_doi != cand_doi:
+                        continue
+                    if (
+                        paper.year is not None
+                        and cand_year is not None
+                        and int(paper.year) != int(cand_year)
+                    ):
+                        continue
+                    existing = cand
+                    break
 
             if existing is None:
                 paper_id = make_paper_id(norm_doi, norm_title, paper.year)
@@ -616,7 +630,8 @@ def export_verified_observations(
     LEFT JOIN extraction_provenance AS ep ON ep.measurement_id = m.measurement_id
     WHERE e.verification_status = 'approved'
       AND m.verification_status = 'approved'
-      AND p.screening_status != 'excluded'
+      AND p.screening_status NOT IN ('excluded', 'duplicate')
+      AND (p.publication_type IS NULL OR LOWER(p.publication_type) NOT LIKE '%review%')
     ORDER BY e.paper_id, e.experiment_id, m.parameter_name
     """
     with connect_db(db_path) as conn:
@@ -1233,7 +1248,7 @@ def edit_experiment_metadata(
     pmax_measurement_method: Any = _UNSET,
     comment: str | None = None,
 ) -> None:
-    """Edit experiment-level metadata with before/after audit logging."""
+    """Edit experiment-level metadata with audit logging; requires explicit re-approval."""
     now = utc_now_iso()
     with connect_db(db_path) as conn:
         row = conn.execute(
@@ -1278,6 +1293,10 @@ def edit_experiment_metadata(
             ),
         }
 
+        # Like measurement edits, any metadata edit (e.g. a changed pmax_basis) voids a
+        # previous approval: the edited record needs explicit re-approval before export.
+        prev_snapshot["verification_status"] = row["verification_status"]
+        new_snapshot["verification_status"] = "pending"
         conn.execute(
             """
             UPDATE experiments
@@ -1288,6 +1307,7 @@ def edit_experiment_metadata(
                 cathode_material = ?,
                 pmax_basis = ?,
                 pmax_measurement_method = ?,
+                verification_status = 'pending',
                 updated_at = ?
             WHERE experiment_id = ?
             """,

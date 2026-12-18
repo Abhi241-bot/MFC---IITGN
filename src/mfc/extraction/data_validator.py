@@ -42,7 +42,23 @@ _OHM_UNITS_TO_OHM: dict[str, float] = {
     "ohms": 1.0,
     "ω": 1.0,
     "kohm": 1e3,
-    "mohm": 1e-3,
+    "mohm": 1e-3,  # milli-ohm; mega-ohm is normalized to "megaohm" by normalize_unit_token
+    "megaohm": 1e6,
+}
+
+_AREA_RESISTANCE_UNITS_TO_OHM_M2: dict[str, float] = {
+    "ohm·m2": 1.0,
+    "ohm*m2": 1.0,
+    "ohmm2": 1.0,
+    "ohm·m^2": 1.0,
+    "ohm*m^2": 1.0,
+    "ohmm^2": 1.0,
+    "ohm·cm2": 1e-4,
+    "ohm*cm2": 1e-4,
+    "ohmcm2": 1e-4,
+    "ohm·cm^2": 1e-4,
+    "ohm*cm^2": 1e-4,
+    "ohmcm^2": 1e-4,
 }
 
 _AREA_POWER_UNITS_TO_MW_M2: dict[str, float] = {
@@ -77,7 +93,7 @@ _ALLOWED_UNITS_BY_PARAM: dict[str, frozenset[str]] = {
     "external_resistance": frozenset(_OHM_UNITS_TO_OHM),
     "ocv": frozenset({"v", "mv"}),
     "internal_resistance": frozenset(
-        {*_OHM_UNITS_TO_OHM, "ohm·m2", "ohm*m2", "ohm·cm2", "ohm*cm2"}
+        {*_OHM_UNITS_TO_OHM, *_AREA_RESISTANCE_UNITS_TO_OHM_M2}
     ),
     "maximum_power_density": frozenset(
         {*_AREA_POWER_UNITS_TO_MW_M2, *_VOL_POWER_UNITS_TO_W_M3}
@@ -147,11 +163,42 @@ def normalize_unit_token(unit: str | None) -> str:
     """Normalize common Unicode unit notation for comparison without modifying raw data."""
     if not unit:
         return ""
-    u = unit.strip().lower()
+    u = unit.strip()
+    # Disambiguate mega-ohm (MΩ) from milli-ohm (mΩ) before case-folding collapses them.
+    for mega in ("MΩ", "Mohm", "MOhm", "MOHM"):
+        u = u.replace(mega, "megaohm")
+    u = u.lower()
     u = u.replace("²", "^2").replace("³", "^3").replace("µ", "u").replace("μ", "u")
     u = u.replace("ω", "ohm").replace("°", "")
     u = re.sub(r"\s+", "", u)
     return u
+
+
+# Allowed-unit sets are compared against normalized tokens, so normalize them the same way
+# (e.g. "mg cod/l" -> "mgcod/l", "°c" -> "c"); otherwise such entries could never match.
+_ALLOWED_UNITS_BY_PARAM = {
+    param: frozenset(normalize_unit_token(u) for u in units)
+    for param, units in _ALLOWED_UNITS_BY_PARAM.items()
+}
+
+_THOUSANDS_SEP_RE = re.compile(r"^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$")
+
+
+def parse_numeric_string(raw: str) -> float | None:
+    """Parse a numeric string; commas are accepted only as thousands separators.
+
+    A decimal comma such as "0,5" is ambiguous and returns None (left for human review)
+    instead of being silently read as 5.
+    """
+    cleaned = raw.strip()
+    if "," in cleaned:
+        if not _THOUSANDS_SEP_RE.match(cleaned):
+            return None
+        cleaned = cleaned.replace(",", "")
+    try:
+        return float(cleaned)
+    except ValueError:
+        return None
 
 
 def _measurements_as_dict(record: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -171,10 +218,7 @@ def _to_float(m: dict[str, Any] | None) -> float | None:
     if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
         return float(raw_val)
     if isinstance(raw_val, str):
-        try:
-            return float(raw_val.strip().replace(",", ""))
-        except ValueError:
-            return None
+        return parse_numeric_string(raw_val)
     return None
 
 
@@ -530,12 +574,11 @@ def _check_vip_consistency(
                 p_theor_matched = p_total_w / vol_m3  # W/m3
                 p_reported_matched = pmax_raw * _VOL_POWER_UNITS_TO_W_M3[pmax_tok]
     elif (
-        rint_tok in {"ohm·m2", "ohm*m2", "ohm·cm2", "ohm*cm2"}
+        rint_tok in _AREA_RESISTANCE_UNITS_TO_OHM_M2
         and basis in {"anode_area", "cathode_area"}
         and pmax_tok in _AREA_POWER_UNITS_TO_MW_M2
     ):
-        scale = 1.0 if rint_tok in {"ohm·m2", "ohm*m2"} else 1e-4
-        r_ohm_m2 = rint_raw * scale
+        r_ohm_m2 = rint_raw * _AREA_RESISTANCE_UNITS_TO_OHM_M2[rint_tok]
         p_theor_matched = ((ocv_v**2) / (4.0 * r_ohm_m2)) * 1000.0  # mW/m2
         p_reported_matched = pmax_raw * _AREA_POWER_UNITS_TO_MW_M2[pmax_tok]
 

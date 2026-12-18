@@ -37,3 +37,6 @@ Thumbs.db
 *.parquet
 data/processed/verified_observations.csv
 !docs/prisma_log.csv
+
+# Generated human-readable UNVERIFIED review exports
+data/interim/review/

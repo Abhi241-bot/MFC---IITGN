@@ -49,6 +49,7 @@ def _make_phase7_fixture_df(n_papers: int = 9, rows_per_paper: int = 3) -> pd.Da
                 {
                     "experiment_id": f"p{p_idx}_r{r_idx}",
                     "paper_id": f"paper_{p_idx}",
+                    "verification_status": "approved",
                     "lab_group": f"lab_{p_idx // 3}",
                     "reactor_configuration": reactor,
                     "substrate": sub,

@@ -46,7 +46,8 @@ _RESISTANCE_TO_OHM: dict[str, float] = {
     "ohm": 1.0,
     "ohms": 1.0,
     "kohm": 1e3,
-    "mohm": 1e-3,
+    "mohm": 1e-3,  # milli-ohm; mega-ohm is disambiguated to "megaohm" in normalize_unit
+    "megaohm": 1e6,
 }
 
 _AREA_RESISTANCE_TO_OHM_M2: dict[str, float] = {
@@ -89,6 +90,11 @@ _MASS_CONC_TO_MG_L: dict[str, float] = {
     "gcod/l": 1000.0,
 }
 
+# Units that already express oxygen demand (COD); never stoichiometrically re-converted.
+_COD_CONC_TO_MG_L: dict[str, float] = {"mgcod/l": 1.0, "gcod/l": 1000.0}
+# Plain substrate mass concentrations eligible for stoichiometric COD conversion.
+_SUBSTRATE_MASS_CONC_TO_MG_L: dict[str, float] = {"mg/l": 1.0, "g/l": 1000.0}
+
 COLUMN_DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "experiment_id": ("id", "Unique experiment identifier"),
     "paper_id": ("id", "Unique paper identifier for paper-grouped CV"),
@@ -124,7 +130,11 @@ def normalize_unit(unit: Any) -> str:
     """Normalize unit string for lookup without altering raw columns."""
     if unit is None or pd.isna(unit):
         return ""
-    u = str(unit).strip().lower()
+    u = str(unit).strip()
+    # Disambiguate mega-ohm (MΩ) from milli-ohm (mΩ) before case-folding collapses them.
+    for mega in ("MΩ", "Mohm", "MOhm", "MOHM"):
+        u = u.replace(mega, "megaohm")
+    u = u.lower()
     u = u.replace("²", "^2").replace("³", "^3").replace("µ", "u").replace("μ", "u")
     u = u.replace("ω", "ohm").replace("°", "")
     u = re.sub(r"\s+", "", u)
@@ -302,13 +312,19 @@ def harmonize_dataset(
             if "substrate_concentration_unit" in out.columns
             else ""
         )
+        if pd.notna(sub_conc) and sub_unit in _COD_CONC_TO_MG_L:
+            # Substrate concentration already expressed as COD: identity unit conversion only,
+            # never multiply by a stoichiometric factor a second time.
+            cod_mg_l[pos] = float(sub_conc) * _COD_CONC_TO_MG_L[sub_unit]
+            cod_method[pos] = "substrate_concentration_reported_as_cod"
+            continue
         if (
             pd.notna(sub)
             and str(sub) in cod_factors
             and pd.notna(sub_conc)
-            and sub_unit in _MASS_CONC_TO_MG_L
+            and sub_unit in _SUBSTRATE_MASS_CONC_TO_MG_L
         ):
-            conc_mg_l = float(sub_conc) * _MASS_CONC_TO_MG_L[sub_unit]
+            conc_mg_l = float(sub_conc) * _SUBSTRATE_MASS_CONC_TO_MG_L[sub_unit]
             cod_mg_l[pos] = conc_mg_l * cod_factors[str(sub)]
             cod_converted[pos] = True
             cod_method[pos] = f"stoichiometric_{sub}"

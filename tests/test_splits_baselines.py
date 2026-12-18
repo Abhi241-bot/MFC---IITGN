@@ -52,6 +52,7 @@ def _make_toy_cv_dataframe() -> pd.DataFrame:
                 {
                     "experiment_id": f"{paper}_r{r_idx}",
                     "paper_id": paper,
+                    "verification_status": "approved",
                     "lab_group": lab,
                     "reactor_configuration": configs[p_idx % 2],
                     "substrate": substrates[p_idx % len(substrates)],

@@ -29,8 +29,9 @@ from mfc.metrics import (
     physical_consistency_metrics,
 )
 from mfc.physics_model import ModelVariant
+from mfc.schema import assert_training_rows_approved
 from mfc.splits import assert_no_leak, grouped_splits
-from mfc.train import predict_physics_bundle, train_ensemble_on_fold
+from mfc.train import get_git_commit_hash, predict_physics_bundle, train_ensemble_on_fold
 
 _PHYSICS_VARIANTS: tuple[ModelVariant, ...] = (
     "plain_mlp",
@@ -117,6 +118,7 @@ def _prepare_cv_data(
     cfg_path = Path(config_path)
     cfg = load_modeling_features_config(cfg_path)
     target_col = cfg.target_column
+    assert_training_rows_approved(df)
     work_df = df[df[target_col].notna()].reset_index(drop=True)
     if "paper_id" not in work_df.columns:
         raise KeyError("DataFrame must contain 'paper_id' for paper-grouped CV.")
@@ -836,7 +838,12 @@ def compute_explanations(
         ar_path = output_dir / "ablation_results.json"
         output_files.append(str(ar_path))
 
+        cfg_snapshot = output_dir / "config_used.yaml"
+        cfg_snapshot.write_text(Path(config_path).read_text(encoding="utf-8"), encoding="utf-8")
+        output_files.append(str(cfg_snapshot))
         summary_payload = {
+            "git_commit": get_git_commit_hash(),
+            "config_used": str(cfg_snapshot),
             "seed": seed,
             "n_splits": n_splits,
             "n_ensemble": n_ensemble,

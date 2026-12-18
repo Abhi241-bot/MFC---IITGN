@@ -450,7 +450,10 @@ def _merge_records(base: PaperRecord, incoming: PaperRecord) -> PaperRecord:
 
 
 def deduplicate_papers(records: Sequence[PaperRecord]) -> tuple[list[PaperRecord], int]:
-    """Deduplicate records by normalized DOI first, then normalized title."""
+    """Deduplicate by normalized DOI first, then normalized title + year.
+
+    Title matches never merge two distinct DOIs or two different known publication years.
+    """
     deduped: list[PaperRecord] = []
     doi_index: dict[str, int] = {}
     title_index: dict[str, int] = {}
@@ -469,7 +472,12 @@ def deduplicate_papers(records: Sequence[PaperRecord]) -> tuple[list[PaperRecord
         elif norm_title in title_index:
             candidate_idx = title_index[norm_title]
             existing_doi = deduped[candidate_idx].doi
-            if not norm_doi or not existing_doi or norm_doi == existing_doi:
+            existing_year = deduped[candidate_idx].year
+            same_doi_or_unknown = not norm_doi or not existing_doi or norm_doi == existing_doi
+            same_year_or_unknown = (
+                record.year is None or existing_year is None or record.year == existing_year
+            )
+            if same_doi_or_unknown and same_year_or_unknown:
                 match_idx = candidate_idx
 
         if match_idx is None:

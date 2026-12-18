@@ -22,6 +22,7 @@ from sklearn.svm import SVR
 from xgboost import XGBRegressor
 
 from mfc.metrics import compute_regression_metrics
+from mfc.schema import assert_training_rows_approved
 from mfc.splits import assert_no_leak, grouped_splits, random_comparison_splits
 
 DEFAULT_CONFIG_PATH = Path("configs/default.yaml")
@@ -47,6 +48,21 @@ class ModelingFeaturesConfig:
     design_categorical_features: tuple[str, ...]
     diagnostic_numeric_features: tuple[str, ...]
     n_splits: int
+
+
+def load_baseline_hyperparams(
+    config_path: Path = DEFAULT_CONFIG_PATH,
+) -> dict[str, dict[str, Any]]:
+    """Load fixed baseline hyperparameters from `modeling.baselines` in YAML."""
+    with config_path.open("r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    try:
+        raw = cfg["modeling"]["baselines"]
+    except KeyError as exc:
+        raise KeyError(
+            f"Config {config_path} lacks 'modeling.baselines' hyperparameters."
+        ) from exc
+    return {str(k): dict(v or {}) for k, v in raw.items()}
 
 
 def load_modeling_features_config(
@@ -193,40 +209,29 @@ def build_baseline(
     if name == "physics_only":
         return PhysicsOnlyMFCBaseline()
 
-    estimators: dict[str, BaseEstimator] = {
-        "ridge": Ridge(alpha=1.0),
-        "random_forest": RandomForestRegressor(
-            n_estimators=200, random_state=seed, n_jobs=-1
-        ),
-        "xgboost": XGBRegressor(
-            n_estimators=200,
-            learning_rate=0.05,
-            max_depth=4,
-            subsample=0.8,
-            colsample_bytree=0.8,
-            random_state=seed,
-            n_jobs=1,
-        ),
-        "svr": SVR(kernel="rbf", C=1.0),
-        "mlp": MLPRegressor(
-            hidden_layer_sizes=(64, 32),
-            max_iter=500,
-            early_stopping=False,
-            random_state=seed,
-        ),
-    }
-    if name not in estimators:
+    if name not in {"ridge", "random_forest", "xgboost", "svr", "mlp"}:
         raise ValueError(f"Unknown baseline model: {name!r}. Valid: {REQUIRED_BASELINES}")
+    hp = dict(load_baseline_hyperparams(config_path).get(name, {}))
+    if "hidden_layer_sizes" in hp:
+        hp["hidden_layer_sizes"] = tuple(hp["hidden_layer_sizes"])
+    estimators: dict[str, Any] = {
+        "ridge": lambda: Ridge(**hp),
+        "random_forest": lambda: RandomForestRegressor(**hp, random_state=seed),
+        "xgboost": lambda: XGBRegressor(**hp, random_state=seed),
+        "svr": lambda: SVR(**hp),
+        "mlp": lambda: MLPRegressor(**hp, random_state=seed),
+    }
+    estimator: BaseEstimator = estimators[name]()
 
     if df_template is None:
-        return estimators[name]
+        return estimator
 
     preprocessor = build_preprocessor(
         df_template,
         include_diagnostic=include_diagnostic,
         config_path=config_path,
     )
-    return Pipeline(steps=[("prep", preprocessor), ("model", estimators[name])])
+    return Pipeline(steps=[("prep", preprocessor), ("model", estimator)])
 
 
 def evaluate_baselines_cv(
@@ -242,6 +247,7 @@ def evaluate_baselines_cv(
     """Evaluate baseline models across folds with strict fold-isolated fitting."""
     cfg = load_modeling_features_config(config_path)
     target_col = cfg.target_column
+    assert_training_rows_approved(df)
     work_df = df[df[target_col].notna()].reset_index(drop=True)
     y = work_df[target_col].to_numpy(dtype=float)
     paper_ids = work_df["paper_id"].to_numpy()

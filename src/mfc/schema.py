@@ -364,16 +364,96 @@ def compute_physics_coverage(df: pd.DataFrame) -> dict[str, float]:
     }
 
 
+def assert_training_rows_approved(df: pd.DataFrame) -> None:
+    """Raise unless every row carries `verification_status == 'approved'`.
+
+    Only human-verified records may enter model training, so training/validation entry
+    points call this guard before building folds. A missing column is treated as unverified.
+    """
+    if "verification_status" not in df.columns:
+        raise ValueError(
+            "Training data lacks 'verification_status'; only human-approved records "
+            "may enter model training."
+        )
+    status = df["verification_status"].astype("string").str.strip()
+    bad = ~status.eq("approved").fillna(False)
+    if bool(bad.any()):
+        counts = df.loc[bad.to_numpy(), "verification_status"].astype(str).value_counts()
+        raise ValueError(
+            f"{int(bad.sum())} training row(s) are not human-approved "
+            f"(statuses: {counts.to_dict()}); only approved records may enter training."
+        )
+
+
+# Canonical-unit acceptance and deterministic unit factors for wide columns with fixed units.
+# Raw values in any other (or blank, where ambiguous) unit are left null and warned about,
+# never silently placed into a column whose unit they do not match.
+_FIXED_UNIT_FACTORS: dict[str, dict[str, float]] = {
+    "temperature": {"": 1.0, "c": 1.0, "degc": 1.0},
+    "conductivity": {"ms/cm": 1.0, "us/cm": 1e-3, "s/m": 10.0, "ms/m": 1e-2},
+    "external_resistance": {"ohm": 1.0, "ohms": 1.0, "kohm": 1e3, "megaohm": 1e6},
+    "ocv": {"": 1.0, "v": 1.0, "mv": 1e-3},
+}
+_FIXED_UNIT_OFFSETS: dict[str, dict[str, float]] = {"temperature": {"k": -273.15}}
+
+
+def _normalize_unit_token(unit: Any) -> str:
+    """Normalize a unit string for lookup (mega-prefix ohm is disambiguated before lowering)."""
+    if unit is None or (not isinstance(unit, str) and pd.isna(unit)):
+        return ""
+    u = str(unit).strip()
+    for mega in ("MΩ", "Mohm", "MOhm", "MOHM"):
+        u = u.replace(mega, "megaohm")
+    u = u.lower()
+    u = u.replace("²", "^2").replace("³", "^3").replace("µ", "u").replace("μ", "u")
+    u = u.replace("ω", "ohm").replace("°", "")
+    return "".join(u.split())
+
+
+def _convert_fixed_unit(param: str, value: float, unit: Any) -> float | None:
+    tok = _normalize_unit_token(unit)
+    factors = _FIXED_UNIT_FACTORS.get(param, {})
+    if tok in factors:
+        return value * factors[tok]
+    offsets = _FIXED_UNIT_OFFSETS.get(param, {})
+    if tok in offsets:
+        return value + offsets[tok]
+    return None
+
+
 def _extract_param_num(
-    by_param: dict[str, pd.Series], param: str, *, use_harmonized: bool
+    by_param: dict[str, pd.Series],
+    param: str,
+    *,
+    use_harmonized: bool,
+    exp_id: str | None = None,
 ) -> float | None:
     r = by_param.get(param)
     if r is None or not bool(r.get("reported", True)):
         return None
-    val = r.get("harmonized_value") if use_harmonized else None
+    fixed_unit = param in _FIXED_UNIT_FACTORS
+    if use_harmonized:
+        h_val = r.get("harmonized_value")
+        if h_val is not None and not pd.isna(h_val):
+            if not fixed_unit:
+                return float(h_val)
+            h_conv = _convert_fixed_unit(param, float(h_val), r.get("harmonized_unit"))
+            if h_conv is not None and _normalize_unit_token(r.get("harmonized_unit")):
+                return h_conv
+    val = r.get("raw_numeric")
     if val is None or pd.isna(val):
-        val = r.get("raw_numeric")
-    return None if pd.isna(val) else float(val)
+        return None
+    if not fixed_unit:
+        return float(val)
+    converted = _convert_fixed_unit(param, float(val), r.get("raw_unit"))
+    if converted is None:
+        warnings.warn(
+            f"Experiment {exp_id}: {param} raw_unit {r.get('raw_unit')!r} is not a recognised "
+            "unit for its fixed-unit column; value left null for human review.",
+            UserWarning,
+            stacklevel=3,
+        )
+    return converted
 
 
 def _extract_param_unit(by_param: dict[str, pd.Series], param: str) -> str | None:
@@ -417,12 +497,9 @@ def pivot_verified_long_to_wide(
             if pd.notna(r.get("parameter_name"))
         }
 
-        ocv_row = by_param.get("ocv")
-        ocv_v = _extract_param_num(by_param, "ocv", use_harmonized=False)
-        if ocv_v is not None and ocv_row is not None:
-            ocv_unit = str(ocv_row.get("raw_unit") or "").strip().lower()
-            if ocv_unit == "mv":
-                ocv_v = ocv_v / 1000.0
+        ocv_v = _extract_param_num(
+            by_param, "ocv", use_harmonized=False, exp_id=str(exp_id)
+        )
 
         extractors = [
             str(v) for v in grp["extractor"].dropna().unique().tolist() if str(v).strip()
@@ -472,14 +549,14 @@ def pivot_verified_long_to_wide(
                 ),
                 "reactor_volume_unit": _extract_param_unit(by_param, "reactor_volume"),
                 "temperature_c": _extract_param_num(
-                    by_param, "temperature", use_harmonized=True
+                    by_param, "temperature", use_harmonized=True, exp_id=str(exp_id)
                 ),
                 "ph": _extract_param_num(by_param, "ph", use_harmonized=False),
                 "conductivity_ms_cm": _extract_param_num(
-                    by_param, "conductivity", use_harmonized=True
+                    by_param, "conductivity", use_harmonized=True, exp_id=str(exp_id)
                 ),
                 "external_resistance_ohm": _extract_param_num(
-                    by_param, "external_resistance", use_harmonized=True
+                    by_param, "external_resistance", use_harmonized=True, exp_id=str(exp_id)
                 ),
                 "ocv_v": ocv_v,
                 "ocv_reported": _is_param_reported(by_param, "ocv"),

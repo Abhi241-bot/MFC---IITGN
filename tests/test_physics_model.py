@@ -41,6 +41,7 @@ def _make_toy_physics_df(n_papers: int = 8) -> pd.DataFrame:
                 {
                     "experiment_id": f"p{p_idx}_r{r_idx}",
                     "paper_id": f"paper_{p_idx}",
+                    "verification_status": "approved",
                     "lab_group": f"lab_{p_idx // 2}",
                     "reactor_configuration": "single_chamber" if p_idx % 2 == 0 else "dual_chamber",
                     "substrate": "acetate" if p_idx % 2 == 0 else "glucose",

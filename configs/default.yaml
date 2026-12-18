@@ -13,6 +13,8 @@ paths:
   # PDFs must remain outside Git (copyright and repository size)
   pdf_dir: ../mfc-pdfs
   sqlite_db: data/interim/mfc_literature.sqlite
+  # Human-readable UNVERIFIED review workbook (gitignored; never under data/processed)
+  readable_export: data/interim/review/mfc_extractions_readable_UNVERIFIED.xlsx
   results_dir: results
 
 discovery:
@@ -129,10 +131,33 @@ modeling:
     max_epochs: 200
     patience: 20
     inner_n_splits: 3
+    # Paper-grouped inner split (1/k of training papers) held out for early stopping
+    early_stopping_n_splits: 5
     tuning_grid:
       hidden_dim: [32, 64]
       learning_rate: [0.001, 0.003]
       w_ocv: [0.1, 0.3]
+  # Fixed (untuned) baseline hyperparameters; seeds are injected per run/fold in code
+  baselines:
+    ridge:
+      alpha: 1.0
+    random_forest:
+      n_estimators: 200
+      n_jobs: -1
+    xgboost:
+      n_estimators: 200
+      learning_rate: 0.05
+      max_depth: 4
+      subsample: 0.8
+      colsample_bytree: 0.8
+      n_jobs: 1
+    svr:
+      kernel: rbf
+      C: 1.0
+    mlp:
+      hidden_layer_sizes: [64, 32]
+      max_iter: 500
+      early_stopping: false
   design_numeric_features:
     - anode_area_m2
     - cathode_area_m2

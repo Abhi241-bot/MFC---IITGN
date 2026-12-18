@@ -42,6 +42,7 @@ class TrainingConfig:
     max_epochs: int
     patience: int
     inner_n_splits: int
+    early_stopping_n_splits: int
     n_ensemble_seeds: int
     tuning_grid: dict[str, list[Any]]
 
@@ -68,6 +69,7 @@ def load_training_config(config_path: Path = DEFAULT_CONFIG_PATH) -> TrainingCon
         max_epochs=int(tr["max_epochs"]),
         patience=int(tr["patience"]),
         inner_n_splits=int(tr["inner_n_splits"]),
+        early_stopping_n_splits=int(tr["early_stopping_n_splits"]),
         n_ensemble_seeds=int(m["n_ensemble_seeds"]),
         tuning_grid=dict(tr.get("tuning_grid", {})),
     )
@@ -354,7 +356,11 @@ def train_ensemble_on_fold(
         groups = train_df["paper_id"].to_numpy()
         in_tr_idx, in_va_idx = next(
             grouped_splits(
-                train_df, y_tr, groups, n_splits=min(5, unique_papers), seed=base_seed
+                train_df,
+                y_tr,
+                groups,
+                n_splits=min(cfg.early_stopping_n_splits, unique_papers),
+                seed=base_seed,
             )
         )
         assert_no_leak(in_tr_idx, in_va_idx, groups)

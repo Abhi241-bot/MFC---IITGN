@@ -14,6 +14,7 @@ import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 from tenacity import retry, stop_after_attempt, wait_exponential
 
+from mfc.extraction.data_validator import parse_numeric_string
 from mfc.extraction.database import save_extracted_experiments
 
 DEFAULT_CONFIG_PATH = Path("configs/default.yaml")
@@ -252,11 +253,7 @@ def _coerce_numeric(val: Any) -> float | None:
     if isinstance(val, (int, float)) and not isinstance(val, bool):
         return float(val)
     if isinstance(val, str):
-        cleaned = val.strip().replace(",", "")
-        try:
-            return float(cleaned)
-        except ValueError:
-            return None
+        return parse_numeric_string(val)
     return None
 
 
@@ -360,9 +357,17 @@ def enforce_extraction_integrity(
 ) -> list[dict[str, Any]]:
     """Normalize extracted fields, enforce null missingness, and flag ambiguities."""
     normalized_records: list[dict[str, Any]] = []
+    # A paper the LLM itself reports as non-primary (review/simulation-only) must never pass
+    # silently as an ordinary pending experiment: flag every experiment for human review.
+    paper_not_primary = parsed_response.is_primary_experimental_study is False
 
     for idx, exp in enumerate(parsed_response.experiments, start=1):
         ambiguities = list(exp.ambiguities)
+        if paper_not_primary:
+            ambiguities.append(
+                "LLM reported is_primary_experimental_study=false (possible review or "
+                "simulation-only paper); verify before use"
+            )
         exp_needs_review = bool(exp.is_review_paper_warning or ambiguities)
         measurements_out: dict[str, dict[str, Any]] = {}
 
